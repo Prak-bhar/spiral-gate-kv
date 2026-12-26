@@ -1,0 +1,11 @@
+.DS_Store
+__pycache__/
+*.pyc
+R-KV/
+*.tar.gz
+# traces and per-sample scores are in the release file
+our_results/**/*.jsonl
+our_results/**/*.npz
+our_results/**/scored/
+our_results/**/dup_*.json
+our_results/vase_gsm8k/**/other_info.json

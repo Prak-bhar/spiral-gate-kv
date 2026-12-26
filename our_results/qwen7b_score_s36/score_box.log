@@ -1,0 +1,16 @@
+== scoring math_fullkv_q7b
+== scoring math_kp_b512_q7b
+
+== accuracies
+math_fullkv_q7b              91.2
+math_kp_b512_q7b             74.5
+
+== next: cross-tabulate correctness against the compression trigger
+   python3 ../../tools/noise_control.py --runs /home/user/score_s36_20261213/qwen7b_score_s36 --dataset math
+== scoring aime24_fullkv_8b
+
+== accuracies
+aime24_fullkv_8b             55.0
+
+== next: cross-tabulate correctness against the compression trigger
+   python3 ../../tools/noise_control.py --runs /home/user/score_s36_20261213/aime24_score_s36 --dataset aime24

@@ -1,0 +1,35 @@
+## ref = math_rkv_b512_8b
+arm                   n   k   ref%   arm%   diff  arm+  arm-      p | 95% CI  cap ref/arm
+math_gate_b512_8b   250   4   73.7   76.6   +2.9    29     9    [+1.0, +4.9]  30.5/19.25
+math_rkv_b1024_8b   250   4   73.7   78.3   +4.6    47    16    [+2.5, +6.8]  30.5/21.25
+math_rand_b512_8b   250   4   73.7   72.9   -0.8    32    34    [-3.1, +1.5]  30.5/36.5
+math_rkv_alloc_b512_8b  250   4   73.7   73.7   +0.0    30    27    [-2.0, +2.0]  30.5/28
+math_srkvp_t025_b1c_8b  250   4   73.7   70.4   -3.3    26    36    [-5.9, -0.8]  30.5/39.75
+math_srkvp_alloc_b512_8b  250   4   73.7   69.6   -4.1    24    45    [-6.6, -1.7]  30.5/42.5
+math_srkv_t025_b1c_8b  250   4   73.7   66.5   -7.2    15    51    [-9.9, -4.6]  30.5/14.25
+math_snapkv_b512_8b  250   4   73.7   61.8  -11.9    13    66   [-15.4, -8.5]  30.5/17.75
+math_avokv_b512_8b  250   4   73.7   58.1  -15.6     8    78  [-19.5, -11.9]  30.5/64.25
+math_window_b512_8b  250   4   73.7   50.6  -23.1    10   102  [-27.7, -18.8]  30.5/6
+
+## ref = math_fullkv_8b
+arm                   n   k   ref%   arm%   diff  arm+  arm-      p | 95% CI  cap ref/arm
+math_rkv_b512_8b    250   4   80.4   73.7   -6.7    14    53    [-9.5, -4.0]   8.5/30.5
+math_gate_b512_8b   250   4   80.4   76.6   -3.8    16    41    [-5.9, -1.8]   8.5/19.25
+math_rkv_b1024_8b   250   4   80.4   78.3   -2.1    16    27    [-3.9, -0.4]   8.5/21.25
+math_rand_b512_8b   250   4   80.4   72.9   -7.5    17    53   [-10.4, -4.8]   8.5/36.5
+math_srkvp_t025_b1c_8b  250   4   80.4   70.4  -10.0    13    62   [-13.1, -7.1]   8.5/39.75
+math_srkv_t025_b1c_8b  250   4   80.4   66.5  -13.9     9    73  [-17.4, -10.6]   8.5/14.25
+math_snapkv_b512_8b  250   4   80.4   61.8  -18.6    10    89  [-22.5, -14.9]   8.5/17.75
+math_avokv_b512_8b  250   4   80.4   58.1  -22.3     4    96  [-26.6, -18.1]   8.5/64.25
+math_window_b512_8b  250   4   80.4   50.6  -29.8     4   117  [-34.4, -25.3]   8.5/6
+
+## ref = math_rkv_b1024_8b
+arm                   n   k   ref%   arm%   diff  arm+  arm-      p | 95% CI  cap ref/arm
+math_gate_b512_8b   250   4   78.3   76.6   -1.7    22    35    [-3.6, +0.2] 21.25/19.25
+
+## ref = math_srkv_t025_b1c_8b
+arm                   n   k   ref%   arm%   diff  arm+  arm-      p | 95% CI  cap ref/arm
+math_srkvp_t025_b1c_8b  250   4   66.5   70.4   +3.9    42    18    [+1.7, +6.1] 14.25/39.75
+
+# Built 2026-11-23 from: fullkv, rkv_b512, rand_b512, window_b512 <- grid_k4_score_s26; rkv_b1024, gate_b512 <- v2_full; srkv_t025_b1c, avokv_b512 <- grid_k4_score_s19; srkvp_t025_b1c, rkv_alloc_b512, srkvp_alloc_b512 <- grid_k4_score_s25; snapkv_b512 <- grid_k4_score_s20. tools/paired_pilot.py, paired bootstrap 95% CI over problems.
+# V2 split: fired 82 / unfired 168; unfired rows byte-identical to rkv_b512 (672/672). Fired: V2 62.5, R-KV 53.7, b1024 64.9, FullKV 72.3; unfired: V2 = R-KV 83.5, b1024 84.8, FullKV 84.4. Cap% on fired: R-KV 37.2 -> V2 23.5. gate_first median 2240.

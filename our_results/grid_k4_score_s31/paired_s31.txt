@@ -1,0 +1,52 @@
+# Session 31 (2026-12-02): rule A (queue_2026-11-29_s30.txt) complete. v2eq_b320 (gate 320 -> 768) and rkv_b320, test 0-249, K = 4, Llama-8B.
+# Pulled from the box (md5 OK), merged with tools/merge_s19.py, scored on box ~/score_s31_20261202. Refs (n = 250) copied from grid_k4_score_s30.
+
+## PRIMARY (rule A): tools/equal_memory_curve.py, R-KV curve {b320, b512, b1024} as pre-registered; V2 (gate_b512) for reference
+our_results/grid_k4_score_s31  suffix 8b: 250 problems common to all arms x K = 4
+
+arm               budget    acc   cap%  tokens/sample  slot-steps/sample  peak slots    fired
+rkv_b320             320   67.7   14.4           4290            1.614 M         885        -
+rkv_b512             512   73.7   12.2           3916            2.155 M         885        -
+rkv_b1024           1024   78.3    8.5           3410            3.303 M        1152        -
+v2eq_b320       320->768   75.3    8.5           3543            2.293 M         896   87/250
+gate_b512      512->1024   76.6    7.7           3428            2.810 M        1152   82/250
+
+Gated arm minus R-KV interpolated at its slot-steps/sample (w = position between the two curve points it falls
+between: 0 = the lower, 1 = the upper; outside [0, 1] = extrapolation)
+  v2eq_b320    between rkv_b512 and rkv_b1024, w = +0.12   diff +1.1  [-1.4, +3.6]   -> on the curve (CI spans 0)
+  gate_b512    between rkv_b512 and rkv_b1024, w = +0.57   diff +0.3  [-1.6, +2.1]   -> on the curve (CI spans 0)
+
+## ref = math_rkv_b512_8b
+arm                   n   k   ref%   arm%   diff  arm+  arm-      p | 95% CI  cap ref/arm
+math_v2eq_b320_8b   250   4   73.7   75.3   +1.6    43    28    [-0.8, +3.9]  30.5/21.25
+math_rkv_b320_8b    250   4   73.7   67.7   -6.0    18    51    [-8.7, -3.4]  30.5/36
+
+## ref = math_rkv_b320_8b
+arm                   n   k   ref%   arm%   diff  arm+  arm-      p | 95% CI  cap ref/arm
+math_v2eq_b320_8b   250   4   67.7   75.3   +7.6    47     5   [+5.0, +10.2]    36/21.25
+math_rkv_b320_8b    250   4   67.7   67.7   +0.0     0     0    [+0.0, +0.0]    36/36
+
+## ref = math_rkv_b1024_8b
+arm                   n   k   ref%   arm%   diff  arm+  arm-      p | 95% CI  cap ref/arm
+math_v2eq_b320_8b   250   4   78.3   75.3   -3.0    25    40    [-5.6, -0.5] 21.25/21.25
+math_rkv_b320_8b    250   4   78.3   67.7  -10.6    15    64   [-13.9, -7.4] 21.25/36
+
+## ref = math_gate_b512_8b
+arm                   n   k   ref%   arm%   diff  arm+  arm-      p | 95% CI  cap ref/arm
+math_v2eq_b320_8b   250   4   76.6   75.3   -1.3    32    35    [-3.8, +1.1] 19.25/21.25
+math_rkv_b320_8b    250   4   76.6   67.7   -8.9    20    62   [-12.2, -5.8] 19.25/36
+
+## ref = math_fullkv_8b
+arm                   n   k   ref%   arm%   diff  arm+  arm-      p | 95% CI  cap ref/arm
+math_v2eq_b320_8b   250   4   80.4   75.3   -5.1    26    48    [-7.8, -2.5]   8.5/21.25
+math_rkv_b320_8b    250   4   80.4   67.7  -12.7    17    72   [-16.4, -9.1]   8.5/36
+
+## Fired / unfired split (v2eq gate); unfired rows must equal rkv_b320 byte for byte
+v2eq_b320 vs rkv_b320: n=250, fired 87, unfired 163; unfired rows byte-identical: 652/652
+  gate_first (generated tokens at firing): median 1984, min 1024, max 8256
+  v2eq_b320    fired  61.2 (n=87)   unfired  82.8 (n=163)
+  rkv_b320     fired  39.4 (n=87)   unfired  82.8 (n=163)
+  rkv_b512     fired  57.2 (n=87)   unfired  82.5 (n=163)
+  gate_b512    fired  65.2 (n=87)   unfired  82.7 (n=163)
+  rkv_b1024    fired  67.8 (n=87)   unfired  83.9 (n=163)
+  fullkv       fired  74.1 (n=87)   unfired  83.7 (n=163)

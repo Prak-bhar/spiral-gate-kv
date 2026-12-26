@@ -1,0 +1,114 @@
+
+Llama-8B: means over 250 problems x 4
+  arm              acc       cap       tok        ss      peak       occ
+  rkv_b320      67.700    14.400  4289.867     1.614   446.579     376.1
+  rkv_b512      73.700    12.200  3916.330     2.155   602.728     550.4
+  rkv_b1024     78.300     8.500  3409.901     3.303   898.650     968.8
+  v2eq_b320     75.300     8.500  3542.631     2.293   577.860     647.1
+  gate_b512     76.600     7.700  3428.050     2.810   738.351     819.8
+
+Qwen-7B: means over 250 problems x 4
+  arm              acc       cap       tok        ss      peak       occ
+  rkv_b320      66.600    16.100  5007.528     1.890   448.474     377.4
+  rkv_b512      73.100    13.300  4474.715     2.478   611.111     553.7
+  rkv_b1024     81.600     9.600  3748.771     3.664   940.358     977.4
+  v2eq_b320     75.000    12.500  4235.722     2.846   613.770     671.8
+  gate_b512     80.400    10.400  3941.999     3.350   774.612     849.8
+
+== v2eq_b320 - rkv_b512  (acc, cap in points; others in % of rkv_b512)
+  Llama-8B acc                                   +1.60  [-0.70, +4.00]
+  Llama-8B cap                                   -3.70  [-5.60, -2.00]
+  Llama-8B tok                                   -9.54%  [-13.70, -5.11]
+  Llama-8B ss                                    +6.36%  [-0.22, +12.93]
+  Llama-8B peak                                  -4.13%  [-7.80, -0.42]
+  Llama-8B occ                                  +17.58%  [+13.58, +20.88]
+  Qwen-7B acc                                    +1.90  [-0.30, +4.10]
+  Qwen-7B cap                                    -0.80  [-3.10, +1.40]
+  Qwen-7B tok                                    -5.34%  [-10.14, -0.31]
+  Qwen-7B ss                                    +14.84%  [+7.69, +22.02]
+  Qwen-7B peak                                   +0.44%  [-3.29, +4.26]
+  Qwen-7B occ                                   +21.32%  [+18.13, +23.99]
+  pooled acc                                     +1.75  [+0.00, +3.50]
+  pooled cap                                     -2.25  [-3.75, -0.85]
+  pooled tok                                     -7.44%  [-10.58, -4.15]
+  pooled ss                                     +10.60%  [+5.17, +15.82]
+  pooled peak                                    -1.85%  [-5.39, +1.79]
+  pooled occ                                    +19.45%  [+16.08, +22.23]
+
+== gate_b512 - rkv_b512  (acc, cap in points; others in % of rkv_b512)
+  Llama-8B acc                                   +2.90  [+1.00, +4.80]
+  Llama-8B cap                                   -4.50  [-6.30, -2.80]
+  Llama-8B tok                                  -12.47%  [-16.05, -8.91]
+  Llama-8B ss                                   +30.39%  [+22.92, +37.22]
+  Llama-8B peak                                 +22.50%  [+18.28, +26.82]
+  Llama-8B occ                                  +48.96%  [+43.24, +53.69]
+  Qwen-7B acc                                    +7.30  [+5.00, +9.80]
+  Qwen-7B cap                                    -2.90  [-5.20, -0.60]
+  Qwen-7B tok                                   -11.91%  [-16.18, -7.71]
+  Qwen-7B ss                                    +35.20%  [+26.05, +43.71]
+  Qwen-7B peak                                  +26.75%  [+22.35, +31.29]
+  Qwen-7B occ                                   +53.48%  [+48.22, +57.70]
+  pooled acc                                     +5.10  [+3.60, +6.70]
+  pooled cap                                     -3.70  [-5.25, -2.25]
+  pooled tok                                    -12.19%  [-15.14, -9.30]
+  pooled ss                                     +32.80%  [+26.01, +39.14]
+  pooled peak                                   +24.63%  [+20.50, +28.86]
+  pooled occ                                    +51.22%  [+46.26, +55.28]
+
+== gate_b512 - rkv_b1024  (acc, cap in points; others in % of rkv_b1024)
+  Llama-8B acc                                   -1.70  [-3.60, +0.10]
+  Llama-8B cap                                   -0.80  [-2.40, +0.70]
+  Llama-8B tok                                   +0.53%  [-3.79, +5.31]
+  Llama-8B ss                                   -14.93%  [-19.56, -10.07]
+  Llama-8B peak                                 -17.84%  [-20.22, -15.53]
+  Llama-8B occ                                  -15.38%  [-17.92, -13.12]
+  Qwen-7B acc                                    -1.20  [-3.20, +0.80]
+  Qwen-7B cap                                    +0.80  [-1.10, +2.70]
+  Qwen-7B tok                                    +5.15%  [+0.65, +10.19]
+  Qwen-7B ss                                     -8.57%  [-13.43, -3.28]
+  Qwen-7B peak                                  -17.63%  [-20.01, -15.31]
+  Qwen-7B occ                                   -13.05%  [-15.25, -11.17]
+  pooled acc                                     -1.45  [-2.80, -0.10]
+  pooled cap                                     +0.00  [-1.30, +1.30]
+  pooled tok                                     +2.84%  [-0.14, +6.27]
+  pooled ss                                     -11.75%  [-15.10, -8.27]
+  pooled peak                                   -17.73%  [-19.91, -15.60]
+  pooled occ                                    -14.21%  [-16.28, -12.42]
+
+== v2eq_b320 - rkv_b320  (acc, cap in points; others in % of rkv_b320)
+  Llama-8B acc                                   +7.60  [+5.00, +10.40]
+  Llama-8B cap                                   -5.90  [-8.40, -3.60]
+  Llama-8B tok                                  -17.42%  [-21.72, -13.12]
+  Llama-8B ss                                   +42.07%  [+31.88, +51.70]
+  Llama-8B peak                                 +29.40%  [+24.16, +34.85]
+  Llama-8B occ                                  +72.04%  [+65.60, +77.23]
+  Qwen-7B acc                                    +8.40  [+6.10, +11.00]
+  Qwen-7B cap                                    -3.60  [-6.00, -1.30]
+  Qwen-7B tok                                   -15.41%  [-20.07, -10.81]
+  Qwen-7B ss                                    +50.55%  [+39.73, +60.77]
+  Qwen-7B peak                                  +36.86%  [+31.32, +42.56]
+  Qwen-7B occ                                   +77.99%  [+72.79, +82.25]
+  pooled acc                                     +8.00  [+6.05, +10.15]
+  pooled cap                                     -4.75  [-6.65, -3.00]
+  pooled tok                                    -16.42%  [-20.02, -12.86]
+  pooled ss                                     +46.31%  [+37.36, +54.75]
+  pooled peak                                   +33.13%  [+27.92, +38.46]
+  pooled occ                                    +75.01%  [+69.50, +79.48]
+
+== gated - R-KV curve interpolated on memory-time (slot-steps), the pre-registered axis
+  v2eq_b320 Llama-8B                             +1.05  [-1.43, +3.60]
+  v2eq_b320 Qwen-7B                              -0.74  [-3.46, +1.95]
+  v2eq_b320 pooled                               +0.16  [-1.91, +2.19]
+  gate_b512 Llama-8B                             +0.28  [-1.61, +2.06]
+  gate_b512 Qwen-7B                              +1.05  [-1.72, +3.59]
+  gate_b512 pooled                               +0.66  [-0.95, +2.18]
+  both configs, both models, pooled              +0.41  [-1.06, +1.81]
+
+== gated - R-KV curve interpolated on mean per-sample peak (POST HOC axis)
+  v2eq_b320 Llama-8B                             +2.56  [+0.36, +4.65]
+  v2eq_b320 Qwen-7B                              +1.83  [-0.32, +4.00]
+  v2eq_b320 pooled                               +2.19  [+0.57, +3.81]
+  gate_b512 Llama-8B                             +0.79  [-0.76, +2.30]
+  gate_b512 Qwen-7B                              +3.08  [+1.45, +4.77]
+  gate_b512 pooled                               +1.94  [+0.84, +2.99]
+  both configs, both models, pooled              +2.06  [+1.00, +3.09]

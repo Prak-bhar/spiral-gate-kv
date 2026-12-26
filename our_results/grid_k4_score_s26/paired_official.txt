@@ -1,0 +1,14 @@
+# Session 26 (2026-11-22), official scores (box ~/score_s26_20261122), paired_pilot.py. Window arm complete, n=250.
+
+## ref = math_rkv_b512_8b
+arm                   n   k   ref%   arm%   diff  arm+  arm-      p | 95% CI  cap ref/arm
+math_window_b512_8b  250   4   73.7   50.6  -23.1    10   102  [-27.7, -18.8]  30.5/6
+
+## ref = math_rand_b512_8b
+arm                   n   k   ref%   arm%   diff  arm+  arm-      p | 95% CI  cap ref/arm
+math_window_b512_8b  250   4   72.9   50.6  -22.3     7   105  [-26.4, -18.4]  36.5/6
+
+## ref = math_fullkv_8b
+arm                   n   k   ref%   arm%   diff  arm+  arm-      p | 95% CI  cap ref/arm
+math_window_b512_8b  250   4   80.4   50.6  -29.8     4   117  [-34.4, -25.3]   8.5/6
+

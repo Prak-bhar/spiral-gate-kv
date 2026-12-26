@@ -1,0 +1,36 @@
+# GPU queue -- one job per line, run top to bottom by ~/gpu_queue/runner.sh.
+#
+# Session 13. Ordering rationale: job 1 is needed whatever Arms A/B say, so it goes
+# first and keeps the GPU busy while A/B are collected and scored. Jobs 2-4 are pilot
+# arms (250-349, ~3.5 h each). NOTHING here spends test-split hours on a configuration
+# that is still being chosen -- that decision waits for A/B + D/F/G. ~19.5 h total.
+#
+# 1. R-KV on the test split WITH the duplicate diagnostic and length logging.
+#    tau = beta = 0 takes select()'s topk short-circuit, so this is byte-identical to the
+#    August rkv_b512 run (verified twice) but also writes dup_t_rkv_dup.json. This is the
+#    missing test-split baseline for the W4 duplicate claim. Unconditional. ~9 h.
+N=250 OUT=../../our_results/srkv_test bash ../../tools/srkv_run.sh t_rkv_dup 0 0 1
+#
+# 2. Arm D -- LOOP-GATED EXPLORE. The sharpest hypothesis our own data supports:
+#    sampling cut test cap hits 29 -> 15 but lost accuracy on traces that finish, so
+#    explore ONLY while the output is looping. explore 0 when calm (no RNG drawn at all:
+#    deterministic protect + importance), 128 slots at tau 1.0 while LoopWatch fires.
+#    It can only change the traces that were going to loop. ~3.5 h.
+FROM=250 N=100 OUT=../../our_results/srkv_pilot SRKV_EXTRA="--srkv_center --srkv_protect 64 --srkv_explore 0 --srkv_explore_stuck 128" bash ../../tools/srkv_run.sh p_D 1.0 1 4
+#
+# 3. Arm F -- bolder split. Doubles both structural slices against Arm A: protect 128
+#    (VaSE keeps K/4 = 128 at this budget, so this is VaSE's own ratio, not our 64) and
+#    explore 128, leaving importance 248. Tests whether A's 64/64 was simply too timid.
+FROM=250 N=100 OUT=../../our_results/srkv_pilot SRKV_EXTRA="--srkv_center --srkv_protect 128 --srkv_explore 128" bash ../../tools/srkv_run.sh p_F 1.0 1 4
+#
+# 4. Arm G -- the best known cell (tau 0.25, beta 1 centred, 72.0 on the pilot) with the
+#    selection split into 8 rounds instead of 4. More rounds = max_sim refreshed more
+#    often = the set penalty actually conditions on a nearly-complete set. Cheapest
+#    possible test of whether the penalty is being under-applied rather than being wrong.
+FROM=250 N=100 OUT=../../our_results/srkv_pilot SRKV_EXTRA=--srkv_center bash ../../tools/srkv_run.sh p_t025_b1c_r8 0.25 1 8
+#
+# ---- DECISION POINT. Do not queue past here until A/B/D/F/G are scored. ----
+# The test-split run (~9 h) goes to whichever arm leads the pilot, paired against
+# t_rkv_dup and FullKV. If that is still tau 0.25 / beta 1 centred, it is:
+#   N=250 OUT=../../our_results/srkv_test SRKV_EXTRA=--srkv_center bash ../../tools/srkv_run.sh t_t025_b1c 0.25 1 4
+# Cross-family (Qwen3-4B / GSM8K, ~17 h) stays gated on one configuration being fixed.

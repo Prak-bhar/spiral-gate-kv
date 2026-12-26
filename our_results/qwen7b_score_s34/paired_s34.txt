@@ -1,0 +1,97 @@
+# Session 34 (2026-12-07 ~21:30 IST): Qwen-7B rule B OFFICIAL at n = 250 (all six arms); FullKV INTERIM (177 problems; chunks 0 and 150 died of CUDA OOM).
+# New: rkv_b320_200, rkv_b1024_200, rand_b512_200, fullkv_{0,50,100,150,200} pulled (tar md5 OK), scored on box ~/score_s34_20261207 (no eval errors).
+# rkv_b512 / gate_b512 / v2eq_b320 merged files byte-identical to s33; their scoring copied from qwen7b_score_s33.
+
+######## B. Qwen-7B rule B, OFFICIAL n=250
+our_results/qwen7b_score_s34  suffix q7b: 250 problems common to all arms x K = 4
+
+arm               budget    acc   cap%  tokens/sample  slot-steps/sample  peak slots    fired
+rkv_b320             320   66.6   16.1           5008            1.890 M         885        -
+rkv_b512             512   73.1   13.3           4475            2.478 M         885        -
+rkv_b1024           1024   81.6    9.6           3749            3.664 M        1152        -
+v2eq_b320       320->768   75.0   12.5           4236            2.846 M         896  110/250
+gate_b512      512->1024   80.4   10.4           3942            3.350 M        1152   93/250
+
+Gated arm minus R-KV interpolated at its slot-steps/sample (w = position between the two curve points it falls
+between: 0 = the lower, 1 = the upper; outside [0, 1] = extrapolation)
+  v2eq_b320    between rkv_b512 and rkv_b1024, w = +0.31   diff -0.7  [-3.5, +1.9]   -> on the curve (CI spans 0)
+  gate_b512    between rkv_b512 and rkv_b1024, w = +0.74   diff +1.1  [-1.7, +3.6]   -> on the curve (CI spans 0)
+## ref = math_rkv_b512_q7b
+arm                   n   k   ref%   arm%   diff  arm+  arm-      p | 95% CI  cap ref/arm
+math_gate_b512_q7b  250   4   73.1   80.4   +7.3    44     4    [+5.0, +9.8] 33.25/26
+math_v2eq_b320_q7b  250   4   73.1   75.0   +1.9    34    24    [-0.2, +4.1] 33.25/31.25
+math_rkv_b320_q7b   250   4   73.1   66.6   -6.5     9    53    [-8.9, -4.3] 33.25/40.25
+math_rkv_b1024_q7b  250   4   73.1   81.6   +8.5    51     7   [+5.9, +11.2] 33.25/24
+math_rand_b512_q7b  250   4   73.1   79.1   +6.0    46    13    [+3.7, +8.4] 33.25/32.5
+## ref = math_rkv_b1024_q7b
+arm                   n   k   ref%   arm%   diff  arm+  arm-      p | 95% CI  cap ref/arm
+math_gate_b512_q7b  250   4   81.6   80.4   -1.2    18    30    [-3.1, +0.8]    24/26
+math_v2eq_b320_q7b  250   4   81.6   75.0   -6.6    15    49    [-9.4, -4.0]    24/31.25
+math_rkv_b320_q7b   250   4   81.6   66.6  -15.0     5    80  [-18.7, -11.6]    24/40.25
+math_rand_b512_q7b  250   4   81.6   79.1   -2.5    18    32    [-4.7, -0.5]    24/32.5
+## ref = math_rkv_b320_q7b
+arm                   n   k   ref%   arm%   diff  arm+  arm-      p | 95% CI  cap ref/arm
+math_gate_b512_q7b  250   4   66.6   80.4  +13.8    77     5  [+10.6, +17.2] 40.25/26
+math_v2eq_b320_q7b  250   4   66.6   75.0   +8.4    55     4   [+6.0, +10.9] 40.25/31.25
+math_rkv_b1024_q7b  250   4   66.6   81.6  +15.0    80     5  [+11.6, +18.7] 40.25/24
+math_rand_b512_q7b  250   4   66.6   79.1  +12.5    76     6   [+9.4, +15.7] 40.25/32.5
+## ref = math_fullkv_q7b (INTERIM, 177 problems)
+arm                   n   k   ref%   arm%   diff  arm+  arm-      p | 95% CI  cap ref/arm
+math_rkv_b512_q7b   177   4   91.4   72.9  -18.5     3    51  [-23.4, -13.7]  4.75/24.5
+math_gate_b512_q7b  177   4   91.4   80.6  -10.7     4    40   [-14.5, -7.2]  4.75/20
+math_v2eq_b320_q7b  177   4   91.4   75.4  -16.0     4    50  [-20.6, -11.4]  4.75/21.75
+math_rkv_b320_q7b   177   4   91.4   66.5  -24.9     4    68  [-30.6, -19.1]  4.75/28.5
+math_rkv_b1024_q7b  177   4   91.4   81.4  -10.0     2    31   [-13.8, -6.5]  4.75/17.75
+math_rand_b512_q7b  177   4   91.4   79.2  -12.1     7    41   [-16.4, -8.2]  4.75/23
+## fired splits
+gate_b512 vs rkv_b512: n=250, fired 93, unfired 157; unfired rows byte-identical: 628/628
+  gate_first (generated tokens at firing): median 2112, min 1024, max 11904
+  gate_b512    fired  56.2 (n=93)   unfired  94.7 (n=157)
+  rkv_b512     fired  36.6 (n=93)   unfired  94.7 (n=157)
+  rkv_b320     fired  25.0 (n=93)   unfired  91.2 (n=157)
+  v2eq_b320    fired  44.1 (n=93)   unfired  93.3 (n=157)
+  rkv_b1024    fired  59.7 (n=93)   unfired  94.6 (n=157)
+  rand_b512    fired  52.2 (n=93)   unfired  95.1 (n=157)
+  fullkv       fired  85.4 (n=70)   unfired  95.3 (n=107)
+v2eq_b320 vs rkv_b320: n=250, fired 110, unfired 140; unfired rows byte-identical: 560/560
+  gate_first (generated tokens at firing): median 1856, min 1024, max 6592
+  v2eq_b320    fired  49.3 (n=110)   unfired  95.2 (n=140)
+  rkv_b320     fired  30.2 (n=110)   unfired  95.2 (n=140)
+  rkv_b512     fired  44.3 (n=110)   unfired  95.7 (n=140)
+  rkv_b1024    fired  63.4 (n=110)   unfired  95.9 (n=140)
+  fullkv       fired  86.7 (n=79)   unfired  95.2 (n=98)
+## cap decomposition vs rkv_b512
+
+=== math_rand_b512_q7b vs math_rkv_b512_q7b: 250 problems, k = 4 / 4
+accuracy  ref 73.1  arm 79.1
+cap rate  ref 13.3%  arm 13.0%
+decomposition of arm - ref (points, 95% CI over problems):
+  total                         +6.0 [ +3.7,  +8.5]
+  cap (more runs to the cap)    +0.5 [ -0.7,  +1.8]
+  finished (worse when done)    +4.5 [ +2.5,  +6.7]
+  capped-but-correct            +1.0 [ +0.2,  +2.0]
+  sensitivity, cap valued at the arm's own finished accuracy: cap   +0.9 [ -0.5,  +2.4]  finished   +4.1 [ +2.2,  +6.2]
+strata by the reference's solve rate on the problem:
+  ref always right  n=158  ref 100.0  arm  99.2  diff  -0.8  of which cap  -0.8  cap rate ref/arm  0.2/ 0.9%
+  ref sometimes     n= 50  ref  49.5  arm  67.5  diff +18.0  of which cap  +5.1  cap rate ref/arm 23.5/18.0%
+  ref never right   n= 42  ref   0.0  arm  17.3  diff +17.3  of which cap  +0.0  cap rate ref/arm 50.6/52.4%
+ref: 269 wrong samples, 131 of them capped (49%); capped tail zlib ratio median 0.321 (20/133 < 0.1), finished median 0.382
+arm: 209 wrong samples, 118 of them capped (56%); capped tail zlib ratio median 0.272 (31/130 < 0.1), finished median 0.381
+finished-sample length, arm / ref, on 234 problems where both finish: pooled 0.90x, median per problem 1.00x
+
+=== math_gate_b512_q7b vs math_rkv_b512_q7b: 250 problems, k = 4 / 4
+accuracy  ref 73.1  arm 80.4
+cap rate  ref 13.3%  arm 10.4%
+decomposition of arm - ref (points, 95% CI over problems):
+  total                         +7.3 [ +5.0,  +9.8]
+  cap (more runs to the cap)    +1.8 [ +0.7,  +3.2]
+  finished (worse when done)    +5.5 [ +3.2,  +7.8]
+  capped-but-correct            +0.0 [ -0.4,  +0.4]
+  sensitivity, cap valued at the arm's own finished accuracy: cap   +3.4 [ +1.9,  +4.9]  finished   +4.0 [ +2.2,  +5.8]
+strata by the reference's solve rate on the problem:
+  ref always right  n=158  ref 100.0  arm 100.0  diff  +0.0  of which cap  +0.0  cap rate ref/arm  0.2/ 0.2%
+  ref sometimes     n= 50  ref  49.5  arm  65.0  diff +15.5  of which cap  +9.2  cap rate ref/arm 23.5/13.0%
+  ref never right   n= 42  ref   0.0  arm  25.0  diff +25.0  of which cap  +0.0  cap rate ref/arm 50.6/45.8%
+ref: 269 wrong samples, 131 of them capped (49%); capped tail zlib ratio median 0.321 (20/133 < 0.1), finished median 0.382
+arm: 196 wrong samples, 102 of them capped (52%); capped tail zlib ratio median 0.322 (12/104 < 0.1), finished median 0.380
+finished-sample length, arm / ref, on 235 problems where both finish: pooled 0.92x, median per problem 1.00x

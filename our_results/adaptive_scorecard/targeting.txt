@@ -1,0 +1,77 @@
+1. Does the gate flag the failing traces? (base run, problem level; threshold frozen on the pilot)
+  Llama  gate_b512  flagged  82 of 250 | capped samples on flagged problems 122/122 | flagged with a capped sample 48/82 | flagged and already 4/4 right 22 | median firing step 2240 (quartiles 1616-3360)
+  Llama  v2eq_b320  flagged  87 of 250 | capped samples on flagged problems 144/144 | flagged with a capped sample 59/87 | flagged and already 4/4 right 16 | median firing step 1984 (quartiles 1440-2656)
+  Qwen   gate_b512  flagged  93 of 250 | capped samples on flagged problems 133/133 | flagged with a capped sample 60/93 | flagged and already 4/4 right 16 | median firing step 2112 (quartiles 1792-2880)
+  Qwen   v2eq_b320  flagged 110 of 250 | capped samples on flagged problems 160/161 | flagged with a capped sample 75/110 | flagged and already 4/4 right 11 | median firing step 1824 (quartiles 1408-2608)
+
+2. Where does a larger budget pay? R-KV 1024 minus R-KV 512, on problems the 512-base gate flags / does not flag
+  Llama flagged (82)                                                   +11.28  [+5.33, +17.44]
+  Llama not flagged (168)                                               +1.34  [+0.15, +2.62]
+  Llama: share of the whole 512->1024 gain on flagged problems 0.80; V2 recovers 0.63 of that gain
+  Qwen flagged (93)                                                    +23.12  [+17.31, +29.12]
+  Qwen not flagged (157)                                                -0.16  [-0.94, +0.75]
+  Qwen: share of the whole 512->1024 gain on flagged problems 1.01; V2 recovers 0.86 of that gain
+
+3. V2 against raising the budget on equally many RANDOM problems from token 0 (that control uses less memory-time)
+  Llama                                                                 +1.39  [-0.20, +2.99]
+  Qwen                                                                  +4.14  [+2.42, +5.92]
+  pooled                                                                +2.76  [+1.62, +3.90]
+
+4. A plain length trigger on R-KV 512 (flag a problem once any sample reaches L tokens)
+  Llama  Wait >= 10   flags  82 | capped samples caught 1.000 | of these, no capped sample  34 | share of 512->1024 gain 0.80 | fires at 2240
+  Llama  length 2048  flags 115 | capped samples caught 1.000 | of these, no capped sample  67 | share of 512->1024 gain 0.87 | fires at 2048
+  Llama  length 3072  flags  93 | capped samples caught 1.000 | of these, no capped sample  45 | share of 512->1024 gain 0.83 | fires at 3072
+  Llama  length 4096  flags  88 | capped samples caught 1.000 | of these, no capped sample  40 | share of 512->1024 gain 0.78 | fires at 4096
+  Llama  length 5120  flags  82 | capped samples caught 1.000 | of these, no capped sample  34 | share of 512->1024 gain 0.80 | fires at 5120
+  Llama  length 6144  flags  75 | capped samples caught 1.000 | of these, no capped sample  27 | share of 512->1024 gain 0.80 | fires at 6144
+  Qwen   Wait >= 10   flags  93 | capped samples caught 1.000 | of these, no capped sample  33 | share of 512->1024 gain 1.01 | fires at 2112
+  Qwen   length 2048  flags 121 | capped samples caught 1.000 | of these, no capped sample  61 | share of 512->1024 gain 1.01 | fires at 2048
+  Qwen   length 3072  flags 109 | capped samples caught 1.000 | of these, no capped sample  49 | share of 512->1024 gain 1.00 | fires at 3072
+  Qwen   length 4096  flags  93 | capped samples caught 1.000 | of these, no capped sample  33 | share of 512->1024 gain 1.00 | fires at 4096
+  Qwen   length 5120  flags  88 | capped samples caught 1.000 | of these, no capped sample  28 | share of 512->1024 gain 0.99 | fires at 5120
+  Qwen   length 6144  flags  85 | capped samples caught 1.000 | of these, no capped sample  25 | share of 512->1024 gain 0.99 | fires at 6144
+
+5. Why the tie: share of the base run's memory-time on flagged problems, and a perfectly timed gate
+  Llama  rkv_b512: flagged problems hold 0.85 of memory-time
+  Llama  rkv_b320: flagged problems hold 0.88 of memory-time
+  Qwen   rkv_b512: flagged problems hold 0.87 of memory-time
+  Qwen   rkv_b320: flagged problems hold 0.92 of memory-time
+  Llama: 1024 from token 0 on exactly the flagged problems costs 3.8% less memory-time than 1024 for all
+  Llama: that perfectly timed gate minus R-KV's curve                   -0.39  [-1.21, +0.43]
+  Qwen: 1024 from token 0 on exactly the flagged problems costs 4.2% less memory-time than 1024 for all
+  Qwen: that perfectly timed gate minus R-KV's curve                    +1.21  [+0.49, +2.08]
+  pooled                                                                +0.41  [-0.16, +1.05]
+
+6. Gain by MATH level, and problems better / worse
+  Llama level 1 (n=22): fires on 9%    V2 - R-KV 512                                                       +0.00  [+0.00, +0.00]
+  Llama level 2 (n=52): fires on 8%    V2 - R-KV 512                                                       +0.00  [-1.39, +1.39]
+  Llama level 3 (n=52): fires on 21%    V2 - R-KV 512                                                       +2.40  [-0.50, +6.25]
+  Llama level 4 (n=64): fires on 39%    V2 - R-KV 512                                                       +3.52  [-0.40, +7.76]
+  Llama level 5 (n=60): fires on 67%    V2 - R-KV 512                                                       +6.25  [+0.42, +12.07]
+  Qwen level 1 (n=22): fires on 9%    V2 - R-KV 512                                                       +1.14  [+0.00, +3.75]
+  Qwen level 2 (n=52): fires on 12%    V2 - R-KV 512                                                       +0.96  [+0.00, +2.45]
+  Qwen level 3 (n=52): fires on 29%    V2 - R-KV 512                                                       +2.88  [-0.44, +6.52]
+  Qwen level 4 (n=64): fires on 44%    V2 - R-KV 512                                                      +10.55  [+6.03, +15.62]
+  Qwen level 5 (n=60): fires on 70%    V2 - R-KV 512                                                      +15.42  [+8.33, +23.36]
+  Llama gate_b512 - rkv_b512: better 29, worse 9, same 212
+  Llama v2eq_b320 - rkv_b320: better 47, worse 5, same 198
+  Qwen gate_b512 - rkv_b512: better 44, worse 4, same 202
+  Qwen v2eq_b320 - rkv_b320: better 55, worse 4, same 191
+
+7. Memory-time as our batched code ran it (finished rows keep their cache until the batch ends)
+  pooled v2eq_b320 vs rkv_b512, %                                      +17.24  [+10.37, +23.84]
+  pooled gate_b512 vs rkv_b512, %                                      +38.70  [+31.16, +45.80]
+  pooled gate_b512 vs rkv_b1024, %                                      -8.92  [-13.35, -4.20]
+  both configs, both models - R-KV curve, as-run cost                   -0.40  [-2.02, +0.99]
+  the same, main cost                                                   +0.41  [-1.11, +1.81]
+
+8. Random eviction (prompt kept) at 512 against the gate
+  Llama random 512 - v2eq_b320                                          -2.40  [-5.10, +0.20]
+      memory-time -2.4%
+  Llama random 512 - gate_b512                                          -3.70  [-6.40, -1.10]
+      memory-time -20.4%
+  Qwen random 512 - v2eq_b320                                           +4.10  [+1.70, +6.70]
+      memory-time -19.6%
+  Qwen random 512 - gate_b512                                           -1.30  [-3.70, +1.10]
+      memory-time -31.7%
+  pooled V2-eq - R-KV 512 accuracy                                      +1.75  [+0.05, +3.45]

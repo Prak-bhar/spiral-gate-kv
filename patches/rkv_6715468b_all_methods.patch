@@ -1,0 +1,1540 @@
+diff --git a/HuggingFace/rkv/compression/__init__.py b/HuggingFace/rkv/compression/__init__.py
+index ec6270e..0098462 100755
+--- a/HuggingFace/rkv/compression/__init__.py
++++ b/HuggingFace/rkv/compression/__init__.py
+@@ -1,9 +1,12 @@
+ from ..utils import cal_similarity, compute_attention_scores
+ 
+ from .r1_kv import R1KV
++from .sr_kv import SRKV
++from .avokv import AvoKV
+ from .snapkv import SnapKV
+ from .streamingllm import StreamingLLM
+ from .h2o import H2O
+ from .analysiskv import AnalysisKV
++from .recall_kv import RecallKV
+ 
+-__all__ = ["R1KV", "SnapKV", "StreamingLLM", "H2O", "AnalysisKV"]
++__all__ = ["R1KV", "SRKV", "AvoKV", "SnapKV", "StreamingLLM", "H2O", "AnalysisKV", "RecallKV"]
+diff --git a/HuggingFace/rkv/compression/avokv.py b/HuggingFace/rkv/compression/avokv.py
+new file mode 100644
+index 0000000..043ed7c
+--- /dev/null
++++ b/HuggingFace/rkv/compression/avokv.py
+@@ -0,0 +1,128 @@
++"""AvoKV-E (Yu, Zhu et al., "Payload-Aware KV Cache Eviction for Long Reasoning", arXiv 2610.03007, Oct 2026),
++reimplemented from the paper's equations. No code was released, so results from this file are "AvoKV-E (impl.)".
++
++Every 128 decoded tokens (R-KV's trigger, --divide_length 128), once the cache holds more than B entries:
++
++    P_t  = the W_delay most recent entries, always kept ("delayed eligibility")
++    C_t  = every older entry, the candidates; the first 4 entries (sinks) get S = +inf
++    p_i  = read pressure: mean over the last W_obs queries and all layers / query heads of softmax attention   (Eq. 5)
++    r_i  = key redundancy: mean over layers / KV heads of max_{j in C_t, j != i} cos(k_i, k_j), RoPE'd keys   (Eq. 6)
++    b_i  = value payload: mean over layers / KV heads of ||v_i|| / (median_{j in C_t} ||v_j|| + eps)           (Eq. 7)
++    N(x) = percentile rank within C_t, average ranks for ties, in [0, 1]                                      (Eq. 8)
++    S_i  = 0.1 N(p_i) - 0.9 N(r_i) + 0.05 N(b_i); keep P_t and the top B - |P_t| of C_t by S                  (Eq. 9)
++
++The scores average over layers AND heads, so the paper's keep set is one set of positions shared by the whole model.
++R-KV's harness compresses layer by layer, so each layer's update_kv only records its three terms. finalize() is
++called by modeling.py after every layer's update and acts after the last layer: it picks the keep set and gathers
++every layer's cache with it. The current step has already attended over the full cache in every layer, exactly as
++with R-KV (modeling.py attends with the uncompressed key_states), so the timing of compression is unchanged.
++
++Choices the paper leaves open (state them in the write-up):
++  - GQA: read pressure averages all 32 query heads, each softmaxed on its own; redundancy and payload average the
++    8 KV heads that hold the keys and values.
++  - eps = 1e-6. The median is the interpolated median (torch.quantile at 0.5), as numpy's.
++  - W_delay = 32 for B <= 512 and 8 for B >= 768 (the paper). 512 < B < 768 is unspecified and refused unless set.
++  - W_obs is the harness's query window (--window_size; 8 is the paper's value).
++  - Prompt tokens are ordinary candidates, as in R-KV's harness. Kept positions are re-sorted, so the cache stays
++    in positional order and "the first 4 entries" stay the first 4 tokens.
++  - Each sequence of a batch (K samples per problem) gets its own keep set.
++"""
++import torch
++import torch.nn.functional as F
++
++LAM_P, LAM_R, LAM_B = 0.1, 0.9, 0.05
++SINKS = 4
++EPS = 1e-6
++
++
++def percentile_rank(x):
++    """(bsz, n) -> (bsz, n) in [0, 1]: (average rank - 1) / (n - 1), ranks ascending (Eq. 8)."""
++    n = x.shape[-1]
++    if n == 1:
++        return torch.zeros_like(x)  # undefined in the paper; a single candidate is never ranked against anything
++    xi, xj = x.unsqueeze(-1), x.unsqueeze(-2)  # [b, i, j] compares x_i with x_j
++    less = (xj < xi).sum(-1)
++    ties = (xj == xi).sum(-1)  # includes i itself
++    return (less + (ties + 1) / 2 - 1) / (n - 1)
++
++
++def read_pressure(q, k):
++    """q (bsz, Hq, W, d): the last W queries; k (bsz, Hkv, L, d). -> (bsz, L), mean softmax attention (Eq. 5)."""
++    bsz, hq, w, d = q.shape
++    L = k.shape[-2]
++    kk = k.repeat_interleave(hq // k.shape[1], dim=1)  # query head h reads KV head h // group, as HF repeat_kv
++    logits = torch.matmul(q.float(), kk.float().transpose(-1, -2)) / d**0.5  # (bsz, Hq, W, L)
++    # the j-th of the last W queries sits at cache position L - W + j and sees positions 0 .. L - W + j
++    future = torch.arange(L, device=k.device)[None, :] > torch.arange(L - w, L, device=k.device)[:, None]
++    return logits.masked_fill(future, float("-inf")).softmax(-1).mean(dim=(1, 2))
++
++
++def redundancy(k):
++    """k (bsz, Hkv, n, d) candidate keys -> (bsz, n): mean over heads of the max cosine to another candidate (Eq. 6)."""
++    kn = F.normalize(k.float(), dim=-1, eps=1e-8)
++    cos = torch.matmul(kn, kn.transpose(-1, -2))
++    cos.diagonal(dim1=-2, dim2=-1).fill_(float("-inf"))
++    return cos.max(-1).values.mean(1)
++
++
++def payload(v):
++    """v (bsz, Hkv, n, d) candidate values -> (bsz, n): mean over heads of ||v_i|| / (median ||v_j|| + eps) (Eq. 7)."""
++    norm = v.float().norm(dim=-1)
++    return (norm / (torch.quantile(norm, 0.5, dim=-1, keepdim=True) + EPS)).mean(1)
++
++
++class AvoKV:
++    # (p, r, b) per layer for the compression event in progress. All layers' instances share it, and finalize()
++    # empties it after the last layer, so nothing carries over between events or problems.
++    _acc = []
++
++    def __init__(self, budget=512, window_size=8, avokv_delay=-1, **kwargs):
++        if avokv_delay < 0:
++            if budget <= 512:
++                avokv_delay = 32
++            elif budget >= 768:
++                avokv_delay = 8
++            else:
++                raise ValueError("AvoKV-E: W_delay is unspecified for 512 < budget < 768; set --avokv_delay")
++        if avokv_delay < window_size:
++            raise ValueError("AvoKV-E needs W_delay >= W_obs (--window_size)")
++        if budget <= avokv_delay + SINKS:
++            raise ValueError("AvoKV-E needs budget > W_delay + 4 sinks")
++        self.budget, self.window_size, self.delay = budget, window_size, avokv_delay
++
++    def update_kv(self, key_states, query_states, value_states):
++        """Record this layer's terms; the cache itself is gathered for all layers at once in finalize()."""
++        L = key_states.shape[-2]
++        if L <= self.budget:
++            return key_states, value_states
++        n = L - self.delay  # candidates C_t are cache positions 0 .. n-1
++        AvoKV._acc.append((
++            read_pressure(query_states[:, :, -self.window_size :], key_states)[:, :n],
++            redundancy(key_states[:, :, :n]),
++            payload(value_states[:, :, :n]),
++        ))
++        return key_states, value_states
++
++    def select(self, p, r, b, L):
++        """Layer/head-averaged terms (bsz, n) -> (bsz, budget) sorted cache positions to keep (Eq. 9)."""
++        s = LAM_P * percentile_rank(p) - LAM_R * percentile_rank(r) + LAM_B * percentile_rank(b)
++        s[:, :SINKS] = float("inf")
++        top = s.topk(self.budget - self.delay, dim=-1).indices
++        recent = torch.arange(L - self.delay, L, device=s.device).expand(s.shape[0], -1)
++        return torch.cat([top, recent], dim=-1).sort(dim=-1).values
++
++    def finalize(self, past_key_value, layer_idx):
++        """After the last layer of a compression event: one keep set, applied to every layer's cache."""
++        layers = len(past_key_value.key_cache)
++        if layer_idx != layers - 1 or not AvoKV._acc:
++            return
++        acc, AvoKV._acc = AvoKV._acc, []
++        if len(acc) != layers:
++            raise RuntimeError(f"AvoKV-E: {len(acc)} of {layers} layers recorded terms for this event")
++        p, r, b = (torch.stack(t).mean(0) for t in zip(*acc))
++        keep = self.select(p, r, b, past_key_value.key_cache[layer_idx].shape[-2])
++        for l in range(layers):
++            k, v = past_key_value.key_cache[l], past_key_value.value_cache[l]
++            idx = keep[:, None, :, None].expand(-1, k.shape[1], -1, k.shape[-1])
++            past_key_value.key_cache[l] = k.gather(2, idx)
++            past_key_value.value_cache[l] = v.gather(2, idx)
+diff --git a/HuggingFace/rkv/compression/recall_kv.py b/HuggingFace/rkv/compression/recall_kv.py
+new file mode 100644
+index 0000000..6d9b9c9
+--- /dev/null
++++ b/HuggingFace/rkv/compression/recall_kv.py
+@@ -0,0 +1,241 @@
++"""RecallKV (Session 31 brain-memory study): R-KV plus a side store of evicted tokens and recall by the current cue.
++
++R-KV (R1KV) throws an evicted token away for good. RecallKV keeps every evicted K/V in a side store (in CPU memory
++with recall_offload) and a small index over that store: for each block of `recall_block` consecutive store entries,
++the elementwise min and max of its keys (Quest's page bound). At every compression the cache is rebuilt as
++
++    [ resident: R-KV's top (budget - window - R) | recalled: R store tokens | window: last W tokens ]
++
++  resident  R-KV's own selection (the R1KV score, unchanged) over the cache with the previous recalled slots removed;
++            what it does not keep goes to the store, in position order
++  recalled  the R / recall_block store blocks with the highest bound for the current cue,
++                ub(q, block) = sum_d max(q_d * kmin_d, q_d * kmax_d)   (>= q . k for every key k in the block),
++            maxed over the window's W cached queries and the G query heads that share the KV head (the same max
++            pooling compute_attention_scores uses); copied back from the store
++  window    the last W tokens, as in R-KV
++
++So the cache is `budget` long after every compression, exactly as with R-KV, and GPU slot-steps are equal. What is
++extra is the store (every evicted token; CPU-resident with recall_offload), the index (2 / recall_block of the
++store's keys) and moving R tokens back per compression.
++
++recall_slots = 0 is R1KV itself: update_kv delegates to it, byte for byte.
++
++Invariant (checked by tools/test_recallkv.py): each token seen so far sits in exactly one of {resident, window,
++store}; the recalled slots are copies of store entries, rebuilt from scratch at every compression and never scored
++by R-KV, so a token can only come back through recall.
++
++State is per instance (one per layer) and per sequence. A new sequence is detected when the cache no longer starts
++with what the last call returned (its first and last slot are compared exactly); the store is then cleared. A false
++"new sequence" only costs the store (e.g. the first problem's prefill when the prompt is already >= budget and
++--kv_quant_bits re-quantizes the prefill output); nothing is duplicated, because the old recalled slots then count
++as ordinary cache entries again.
++
++Recall happens only when compression fires (every divide_length tokens), with the last W queries as the cue. A
++per-step variant (Quest-style, choosing blocks for every decode step) needs a change in the attention forward and is
++not implemented.
++
++Prior art: Quest (min/max page bound, per-step read-time selection), ArkVale (recallable eviction with page digests),
++InfLLM and EM-LLM (block memory with retrieval), OmniKV / ShadowKV (offload plus recall). See BRAIN_MEMORY_STUDY.md.
++"""
++import atexit
++import json
++import os
++
++import torch
++import torch.nn as nn
++import torch.nn.functional as F
++
++from . import cal_similarity, compute_attention_scores
++from .r1_kv import R1KV
++
++# Summed over all layers' instances for the whole process; written at exit to $RECALL_STATS, else $SRKV_STATS (which
++# srkv_run.sh sets for every run, and which SR-KV leaves unwritten when it never ran), if any compression recalled.
++_RECALL_STATS = dict(compressions=0, recalled=0, recalled_age=0, store_max=0, resets=0)
++
++
++def _dump_recall_stats():
++    path = os.environ.get("RECALL_STATS") or os.environ.get("SRKV_STATS")
++    if path and _RECALL_STATS["compressions"]:
++        out = dict(_RECALL_STATS, method="recallkv")
++        out["mean_recalled_age"] = out["recalled_age"] / max(1, out["recalled"])
++        with open(path, "w") as fh:
++            json.dump(out, fh, indent=1)
++
++
++atexit.register(_dump_recall_stats)
++
++
++class RecallKV(R1KV):
++    def __init__(self, budget=128, window_size=8, kernel_size=7, mix_lambda=0.07, retain_ratio=0.1,
++                 retain_direction="last", recall_slots=0, recall_block=16, recall_offload=False, **kwargs):
++        super().__init__(budget=budget, window_size=window_size, kernel_size=kernel_size, mix_lambda=mix_lambda,
++                         retain_ratio=retain_ratio, retain_direction=retain_direction, **kwargs)
++        assert recall_slots >= 0 and recall_block >= 1, (recall_slots, recall_block)
++        assert recall_slots % recall_block == 0, "recall_slots must be a multiple of recall_block"
++        assert budget - window_size - recall_slots > 0, "budget must exceed window_size + recall_slots"
++        self.recall_slots = recall_slots
++        self.recall_block = recall_block
++        self.recall_offload = recall_offload
++        self.stats = dict(compressions=0, recalled=0, recalled_age=0, store_max=0, resets=0)
++        self._reset()
++
++    # ---------------------------------------------------------------- state
++    def _reset(self):
++        self._buf = None    # [K, V, positions]: (bsz, H, capacity, D) x 2, (bsz, H, capacity); the store is [:S]
++        self._S = 0
++        self._idx_min = self._idx_max = None                    # (bsz, H, S // block, D), compute device
++        self._pos = None                                        # (bsz, H, out_len): position of each cache slot
++        self._n_res = self._n_rec = self._out_len = self._seen = 0
++        self._chk = None                                        # exact copy of the last output's first/last slot
++
++    def _continues(self, key_states):
++        if self._chk is None or key_states.shape[0] != self._chk.shape[0] or key_states.shape[-2] < self._out_len:
++            return False
++        ends = torch.cat([key_states[:, :, :1], key_states[:, :, self._out_len - 1:self._out_len]], dim=2)
++        return ends.device == self._chk.device and torch.equal(ends, self._chk)
++
++    @property
++    def store_len(self):
++        return self._S
++
++    @property
++    def _store_k(self):
++        return None if self._buf is None else self._buf[0][:, :, :self._S]
++
++    @property
++    def _store_v(self):
++        return None if self._buf is None else self._buf[1][:, :, :self._S]
++
++    @property
++    def _store_pos(self):
++        return None if self._buf is None else self._buf[2][:, :, :self._S]
++
++    # ---------------------------------------------------------------- R-KV's score, unchanged
++    def _rkv_select(self, key_states, query_states, n_keep):
++        """R1KV.update_kv's selection: indices into key_states[:, :, :-window] of the n_keep kept tokens."""
++        attn_weights = compute_attention_scores(query_states, key_states)
++        attn_weights_sum = (
++            nn.functional.softmax(
++                attn_weights[:, :, -self.window_size:, : -self.window_size], dim=-1, dtype=torch.float32
++            )
++            .mean(dim=-2)
++            .to(query_states.dtype)
++        )
++        attn_cache = F.max_pool1d(attn_weights_sum, kernel_size=self.kernel_size,
++                                  padding=self.kernel_size // 2, stride=1)
++        similarity_cos = cal_similarity(key_states, retain_ratio=self.retain_ratio,
++                                        retain_direction=self.retain_direction)[:, :, : -self.window_size]
++        final_score = attn_cache * self.mix_lambda - similarity_cos * (1 - self.mix_lambda)
++        return final_score.topk(n_keep, dim=-1).indices
++
++    # ---------------------------------------------------------------- the index and the cue
++    def block_scores(self, query_states):
++        """Quest bound of every full store block for the cue: (bsz, H, n_blocks), float32."""
++        bsz, hq, wq, d = query_states.shape
++        h = self._idx_min.shape[1]
++        q = query_states.float().reshape(bsz, h, (hq // h) * wq, d)  # head h*G+g -> KV head h, as in GQA
++        ub = q.clamp(min=0) @ self._idx_max.float().transpose(-1, -2) \
++            + q.clamp(max=0) @ self._idx_min.float().transpose(-1, -2)
++        return ub.amax(dim=2)
++
++    def _append(self, k_ev, v_ev, p_ev, dev):
++        sdev = torch.device("cpu") if self.recall_offload else dev
++        S, n = self._S, k_ev.shape[2]
++        if self._buf is None or S + n > self._buf[0].shape[2]:
++            # grow in steps of >= 2048 tokens: few copies, and at most 2048 slots of slack (not a doubling, which
++            # could hold twice the store at 16k tokens)
++            cap = S + max(n, 2048)
++            new = [t.new_empty(*t.shape[:2], cap, *t.shape[3:], device=sdev) for t in (k_ev, v_ev, p_ev)]
++            if self._buf is not None:
++                for nb, ob in zip(new, self._buf):
++                    nb[:, :, :S] = ob[:, :, :S]
++            self._buf = new
++        for b, t in zip(self._buf, (k_ev, v_ev, p_ev)):
++            b[:, :, S:S + n] = t.to(sdev)
++        self._S = S + n
++        # index the blocks this append completed
++        blk = self.recall_block
++        nb_old = 0 if self._idx_min is None else self._idx_min.shape[2]
++        nb_new = self.store_len // blk
++        if nb_new > nb_old:
++            ks = self._store_k[:, :, nb_old * blk: nb_new * blk].to(dev)
++            ks = ks.reshape(ks.shape[0], ks.shape[1], nb_new - nb_old, blk, ks.shape[-1])
++            mn, mx = ks.amin(dim=3), ks.amax(dim=3)
++            if self._idx_min is None:
++                self._idx_min, self._idx_max = mn, mx
++            else:
++                self._idx_min = torch.cat([self._idx_min, mn], dim=2)
++                self._idx_max = torch.cat([self._idx_max, mx], dim=2)
++
++    # ---------------------------------------------------------------- compression
++    def update_kv(self, key_states, query_states, value_states):
++        if self.recall_slots == 0:
++            return super().update_kv(key_states, query_states, value_states)
++        L = key_states.shape[-2]
++        if L < self.budget:
++            return key_states, value_states
++
++        bsz, h, _, d = key_states.shape
++        dev, W = key_states.device, self.window_size
++        if not self._continues(key_states):
++            if self._chk is not None:
++                self.stats["resets"] += 1
++                _RECALL_STATS["resets"] += 1
++            self._reset()
++        new = L - self._out_len
++        pos_new = torch.arange(self._seen, self._seen + new, device=dev).expand(bsz, h, new)
++        pos = pos_new if self._pos is None else torch.cat([self._pos, pos_new], dim=-1)
++        self._seen += new
++
++        # 1. drop the previous recalled slots (copies of store entries)
++        if self._n_rec:
++            a, b = self._n_res, self._n_res + self._n_rec
++            k_pool = torch.cat([key_states[:, :, :a], key_states[:, :, b:]], dim=2)
++            v_pool = torch.cat([value_states[:, :, :a], value_states[:, :, b:]], dim=2)
++            p_pool = torch.cat([pos[..., :a], pos[..., b:]], dim=-1)
++        else:
++            k_pool, v_pool, p_pool = key_states, value_states, pos
++
++        # 2. resident = R-KV's selection at budget - R; the rest of the non-window part goes to the store
++        n_keep = self.budget - W - self.recall_slots
++        m = k_pool.shape[-2] - W
++        idx = self._rkv_select(k_pool, query_states, n_keep)
++        evicted = torch.ones(bsz, h, m, dtype=torch.bool, device=dev).scatter_(-1, idx, False)
++        n_ev = m - n_keep
++        big = torch.iinfo(torch.long).max
++        ev_idx = torch.where(evicted, p_pool[..., :m], big).argsort(dim=-1, stable=True)[..., :n_ev]
++        ix = lambda t: t.unsqueeze(-1).expand(-1, -1, -1, d)
++        if n_ev:
++            self._append(k_pool[:, :, :m].gather(2, ix(ev_idx)), v_pool[:, :, :m].gather(2, ix(ev_idx)),
++                         p_pool[..., :m].gather(-1, ev_idx), dev)
++        k_res, v_res = k_pool[:, :, :m].gather(2, ix(idx)), v_pool[:, :, :m].gather(2, ix(idx))
++        p_res = p_pool[..., :m].gather(-1, idx)
++
++        # 3. recall: the store blocks that best match the cue (block order = store order)
++        n_blk = 0 if self._idx_min is None else min(self.recall_slots // self.recall_block, self._idx_min.shape[2])
++        if n_blk:
++            top = self.block_scores(query_states).topk(n_blk, dim=-1).indices.sort(dim=-1).values
++            tok = (top.unsqueeze(-1) * self.recall_block
++                   + torch.arange(self.recall_block, device=dev)).flatten(-2)
++            tok_s = tok.to(self._store_k.device)
++            k_rec = self._store_k.gather(2, ix(tok_s)).to(dev)
++            v_rec = self._store_v.gather(2, ix(tok_s)).to(dev)
++            p_rec = self._store_pos.gather(-1, tok_s).to(dev)
++        else:
++            k_rec = key_states.new_empty(bsz, h, 0, d)
++            v_rec = value_states.new_empty(bsz, h, 0, d)
++            p_rec = pos.new_empty(bsz, h, 0)
++
++        key_out = torch.cat([k_res, k_rec, k_pool[:, :, -W:]], dim=2)
++        value_out = torch.cat([v_res, v_rec, v_pool[:, :, -W:]], dim=2)
++        self._pos = torch.cat([p_res, p_rec, p_pool[..., -W:]], dim=-1)
++        self._n_res, self._n_rec, self._out_len = n_keep, k_rec.shape[2], key_out.shape[2]
++        self._chk = torch.cat([key_out[:, :, :1], key_out[:, :, -1:]], dim=2).clone()
++
++        age = int((self._seen - p_rec).sum())
++        for st in (self.stats, _RECALL_STATS):
++            st["compressions"] += 1
++            st["recalled"] += p_rec.numel()
++            st["recalled_age"] += age
++            st["store_max"] = max(st["store_max"], self.store_len)
++        return key_out, value_out
+diff --git a/HuggingFace/rkv/compression/sr_kv.py b/HuggingFace/rkv/compression/sr_kv.py
+new file mode 100644
+index 0000000..a2d7ad1
+--- /dev/null
++++ b/HuggingFace/rkv/compression/sr_kv.py
+@@ -0,0 +1,462 @@
++"""SR-KV: Stochastic R-KV (Phase 2, Algorithm 1 in MID_REVIEW_3PAGE.md).
++
++R-KV's importance and redundancy scores are left exactly as R1KV computes them.
++Only the final ``topk`` is replaced:
++
++  (a) standardise the R-KV score per head,                 z = (Z - mean) / std
++  (c) set-conditioned redundancy over m rounds,             z -= beta * max_{j in S} cos(k_i, k_j)
++  (b) Gumbel-top-k sampling at temperature tau,             s = z / tau + g
++
++The penalty is applied BEFORE dividing by tau. The report writes
++z/tau + g - beta*maxcos, where the penalty fades as tau -> 0 and beta's meaning
++changes with tau. Ours is the same family with beta rescaled by 1/tau: beta is
++in standard deviations of the R-KV score at every tau.
++
++Switches:
++  tau = 0, beta = 0   -> plain topk on the raw score: bit-identical to R1KV
++  tau = 0, beta > 0   -> deterministic set-aware selection (no noise, z at scale 1)
++  tau > 0, beta = 0   -> sampling alone
++  rounds = 1          -> single-shot selection
++
++The Gumbel noise comes from a dedicated generator, so turning SR-KV on never
++moves the global RNG stream that drives token sampling.
++
++Split budget (Session 12, Arms A and B). Instead of noise on every slot, the
++budget - window slots are split three ways, in this order:
++
++  protect  slots   VaSE's value-range protection: largest max-min of the value
++                   vector, the first `sinks` tokens always included. No noise.
++  importance       the rest minus explore: deterministic, set-aware (tau = 0, beta).
++  explore  slots   Gumbel-top-k at temperature tau on what is left, same penalty.
++
++While LOOP_STATE["stuck"] is set (run_math.py's LoopWatch sees the output
++repeating), the explore slice is explore_stuck slots instead (Arm B).
++protect = explore = explore_stuck = 0 is the original path above.
++
++Random baseline (Session 14, after Random Attention, arXiv 2609.03430): with
++srkv_random the prompt (PROMPT_STATE["len"] tokens, set by run_math.py) is always
++kept and the rest of the slots are a uniform random subset, per head. No scores
++are computed, except for the duplicate diagnostic when it is on.
++
++Per-problem noise (Session 14): reset_noise(seed) restarts the noise stream, so
++run_math.py --seed_per_problem makes each problem's eviction noise independent of
++the problems run before it. Without it the stream is seeded once per run.
++
++Persistent noise, SR-KV-P (Session 22, OSINT round 5). With srkv_persist, a token's
++Gumbel draw is made ONCE, the first time the token is seen in a compression, and is
++stored beside it: it is gathered with the same keep indices as the keys, so the
++token carries the same draw through every later compression (and through the
++rounds within one). Without it the noise is redrawn at every compression, so an
++important token has to survive ~50 independent draws in a 7k-token run (round 5,
++section 1). The stored draws are dropped when reset_noise starts a new problem, or
++when the cache no longer starts with the keys kept last time (a new sequence).
++tau, beta, rounds and the R-KV score are unchanged; tau = 0 never draws noise.
++
++Keep the prompt, rule E (Session 34). With srkv_keep_prompt, R-KV's own selection
++(tau = beta = 0) runs with the prompt's PROMPT_STATE["len"] candidates scored +inf,
++so they are always kept and, as in srkv_random, sit first again after every
++compression. The rest of the slots are R-KV's top scores among the generated
++tokens. Same budget, so same memory as R-KV. It tests whether R-KV loses to the
++random baseline on Qwen because it evicts the prompt (Session 32 replay).
++"""
++
++import atexit
++import json
++import math
++import os
++
++import torch
++import torch.nn as nn
++import torch.nn.functional as F
++
++from . import compute_attention_scores
++
++
++# One noise stream per device, shared by every layer, so layers draw different noise.
++_GENERATORS = {}
++
++# Duplicate diagnostic (W4): fraction of kept candidates whose key has cosine
++# above each threshold with at least one OTHER kept candidate, in the same head.
++_DUP_THRESHOLDS = (0.5, 0.7, 0.9)
++_DUP_STATS = {"events": 0, "kept": 0, "stuck_events": 0, **{f"dup@{t}": 0 for t in _DUP_THRESHOLDS}}
++# SR-KV-P bookkeeping: compressions that started fresh draws (new problem / new sequence),
++# fresh starts caused by a cache that did not match the stored keys, and compressions
++# that reused stored draws.
++_PERSIST_STATS = {"persist_fresh": 0, "persist_mismatch": 0, "persist_reuse": 0}
++# Keep-prompt bookkeeping: compressions (per layer) that pinned the prompt, and prompt
++# candidates that were not kept anyway (must stay 0).
++_KP_STATS = {"kp_events": 0, "kp_pinned": 0, "kp_missing": 0}
++
++# Set by run_math.py's LoopWatch from the generated tokens (batch size 1).
++LOOP_STATE = {"stuck": False}
++
++# Set by run_math.py before each generate: prompt tokens at the front of the cache.
++PROMPT_STATE = {"len": 0}
++
++# Per-problem override of srkv_seed, set by reset_noise.
++_NOISE_SEED = {"seed": None, "epoch": 0}
++
++
++def repetition_fraction(ids, recent=256, n=16, history=4096):
++    """Share of the n-grams starting in the last `recent` tokens that already
++    start somewhere in the `history` tokens before them. A loop scores near 1."""
++    ids = list(ids[-(history + recent):])
++    split = len(ids) - recent
++    if split < n:
++        return 0.0
++    seen = {tuple(ids[i : i + n]) for i in range(split - n + 1)}
++    grams = [tuple(ids[i : i + n]) for i in range(split, len(ids) - n + 1)]
++    return sum(g in seen for g in grams) / max(len(grams), 1)
++
++
++def _dump_dup_stats():
++    path = os.environ.get("SRKV_STATS")
++    if path and _DUP_STATS["events"]:
++        out = dict(_DUP_STATS)
++        out["stuck_frac"] = out["stuck_events"] / out["events"]
++        for t in _DUP_THRESHOLDS:
++            out[f"frac@{t}"] = out[f"dup@{t}"] / max(out["kept"], 1)
++        if any(_PERSIST_STATS.values()):
++            out.update(_PERSIST_STATS)
++        if _KP_STATS["kp_events"]:
++            out.update(_KP_STATS)
++        with open(path, "w") as f:
++            json.dump(out, f, indent=2)
++
++
++atexit.register(_dump_dup_stats)
++
++
++def _generator(device, seed):
++    key = str(device)
++    if key not in _GENERATORS:
++        g = torch.Generator(device=device)
++        g.manual_seed(seed if _NOISE_SEED["seed"] is None else _NOISE_SEED["seed"])
++        _GENERATORS[key] = g
++    return _GENERATORS[key]
++
++
++def reset_noise(seed):
++    """Restart the noise stream at `seed` (every layer and device) for the next problem."""
++    _GENERATORS.clear()
++    _NOISE_SEED["seed"] = seed
++    _NOISE_SEED["epoch"] += 1  # SR-KV-P: every layer drops its stored draws
++
++
++def similarity_matrix_and_score(key_states, threshold=0.5, retain_ratio=0.2, retain_direction="last"):
++    """cal_similarity from rkv/utils.py, also returning the raw cosine matrix.
++
++    The score is computed exactly as cal_similarity does; the matrix is the
++    cosine similarity with the diagonal zeroed, before cal_similarity's
++    per-row zeroing of the retained index.
++    """
++    _, _, seq_len, _ = key_states.shape
++
++    k_norm = key_states / (key_states.norm(dim=-1, keepdim=True) + 1e-8)
++    similarity_cos = torch.matmul(k_norm, k_norm.transpose(-1, -2))
++    diag = torch.eye(seq_len, dtype=torch.bool, device=key_states.device)
++    similarity_cos.masked_fill_(diag.view(1, 1, seq_len, seq_len), 0.0)
++    raw_cos = similarity_cos.clone()
++
++    similarity_mask = similarity_cos > threshold
++    k = max(1, int(seq_len * retain_ratio))
++    indices = torch.where(
++        similarity_mask,
++        torch.arange(seq_len, device=similarity_mask.device).view(1, 1, 1, seq_len),
++        torch.zeros_like(similarity_mask, dtype=torch.long),
++    )
++    if retain_direction == "last":
++        similarity_retain = torch.max(indices, dim=-1)[0]
++    elif retain_direction == "first":
++        similarity_retain = torch.min(indices, dim=-1)[0]
++    elif retain_direction == "last_percent":
++        similarity_retain = torch.topk(indices, k=k, dim=-1)[0][:, :, 0]
++    elif retain_direction == "first_percent":
++        similarity_retain = torch.topk(indices, k=k, dim=-1, largest=False)[0][:, :, -1]
++    similarity_cos.scatter_(-1, similarity_retain.unsqueeze(-1), 0)
++
++    return raw_cos, similarity_cos.mean(dim=-2).softmax(dim=-1)
++
++
++class SRKV:
++    def __init__(
++        self,
++        budget=128,
++        window_size=8,
++        kernel_size=7,
++        mix_lambda=0.07,
++        retain_ratio=0.1,
++        retain_direction="last",
++        srkv_tau=0.0,
++        srkv_beta=0.0,
++        srkv_rounds=1,
++        srkv_seed=0,
++        srkv_stats=False,
++        srkv_center=False,
++        srkv_protect=0,
++        srkv_explore=0,
++        srkv_explore_stuck=None,
++        srkv_sinks=4,
++        srkv_random=False,
++        srkv_persist=False,
++        srkv_keep_prompt=False,
++        **kwargs,
++    ):
++        assert budget - window_size > 0, "budget must be greater than window_size"
++        assert not (srkv_random and (srkv_protect or srkv_explore or (srkv_explore_stuck or 0) > 0)), \
++            "srkv_random replaces the whole selection"
++        assert srkv_tau >= 0 and srkv_beta >= 0 and srkv_rounds >= 1
++        if srkv_explore_stuck is None or srkv_explore_stuck < 0:
++            srkv_explore_stuck = srkv_explore
++        assert srkv_protect + max(srkv_explore, srkv_explore_stuck) < budget - window_size
++        assert srkv_tau > 0 or max(srkv_explore, srkv_explore_stuck) == 0, "explore slots need tau > 0"
++        assert not (srkv_persist and (srkv_random or srkv_protect or srkv_explore or srkv_explore_stuck)), \
++            "srkv_persist is implemented for the plain SR-KV selection only"
++        assert not srkv_keep_prompt or (srkv_tau == 0 and srkv_beta == 0 and not srkv_random and not srkv_persist
++                                        and not (srkv_protect or srkv_explore or srkv_explore_stuck)), \
++            "srkv_keep_prompt is R-KV's own selection (tau = beta = 0) with the prompt pinned"
++        self.budget = budget
++        self.window_size = window_size
++        self.kernel_size = kernel_size
++        self.mix_lambda = mix_lambda
++        self.retain_ratio = retain_ratio
++        self.retain_direction = retain_direction
++        self.tau = srkv_tau
++        self.beta = srkv_beta
++        self.rounds = srkv_rounds
++        self.seed = srkv_seed
++        self.stats = srkv_stats
++        self.center = srkv_center
++        self.protect = srkv_protect
++        self.explore = srkv_explore
++        self.explore_stuck = srkv_explore_stuck
++        self.sinks = srkv_sinks
++        self.split = bool(srkv_protect or srkv_explore or srkv_explore_stuck)
++        self.random = srkv_random
++        self.persist = srkv_persist
++        self.keep_prompt = srkv_keep_prompt
++        self._g = None     # SR-KV-P: stored Gumbel draws, aligned with the cache (bsz, heads, len)
++        self._fp = None     # per-position key sums of the cache kept last time
++        self._epoch = None  # _NOISE_SEED["epoch"] the draws belong to
++
++    def select_random(self, key_states):
++        """Random Attention's rule: keep the prompt, a uniform random subset of the rest per head."""
++        bsz, heads, n, _ = key_states.shape
++        k = self.budget - self.window_size
++        u = torch.rand((bsz, heads, n - self.window_size), generator=_generator(key_states.device, self.seed),
++                       device=key_states.device)
++        # after a compression the prompt sits first again: topk returns the 2.0s first
++        u[..., : min(PROMPT_STATE["len"], k)] = 2.0
++        return u.topk(k, dim=-1).indices
++
++    def select_split(self, final_score, cos, vrange):
++        """Protect / importance / explore. Protected slots come first, sinks first
++        among them, so the sinks stay at cache positions 0..sinks-1 after every
++        compression, as in VaSE."""
++        k = self.budget - self.window_size
++        n_exp = self.explore_stuck if LOOP_STATE["stuck"] else self.explore
++        n_imp = k - self.protect - n_exp
++
++        z = final_score.float()
++        z = (z - z.mean(dim=-1, keepdim=True)) / (z.std(dim=-1, keepdim=True) + 1e-6)
++        chosen = torch.zeros_like(z, dtype=torch.bool)
++        max_sim = torch.zeros_like(z)
++        picks = []
++
++        def take(t):
++            nonlocal max_sim
++            picks.append(t)
++            chosen.scatter_(-1, t, True)
++            if self.beta > 0:
++                idx = t.unsqueeze(-2).expand(-1, -1, cos.shape[-2], -1)
++                max_sim = torch.maximum(max_sim, cos.gather(-1, idx).float().amax(dim=-1))
++
++        if self.protect:
++            vr = vrange.float().clone()
++            vr[..., : self.sinks] = float("inf")
++            take(vr.topk(self.protect, dim=-1).indices)
++
++        rounds = self.rounds if self.beta > 0 else 1
++        left = n_imp
++        for r in range(rounds):
++            k_r = math.ceil(left / (rounds - r))
++            s = (z - self.beta * max_sim).masked_fill(chosen, float("-inf"))
++            take(s.topk(k_r, dim=-1).indices)
++            left -= k_r
++
++        if n_exp:
++            gen = _generator(z.device, self.seed)
++            u = torch.rand(z.shape, generator=gen, device=z.device).clamp_(1e-10, 1 - 1e-10)
++            s = (z - self.beta * max_sim) / self.tau - torch.log(-torch.log(u))
++            take(s.masked_fill(chosen, float("-inf")).topk(n_exp, dim=-1).indices)
++        return torch.cat(picks, dim=-1)
++
++    @staticmethod
++    def _fingerprint(key_states, n):
++        return key_states[:, :, :n, :].float().sum(dim=-1)
++
++    def persistent_gumbel(self, key_states):
++        """SR-KV-P: one Gumbel draw per cache position, (bsz, heads, len). Positions kept
++        by the last compression get their stored draw; positions added since get fresh ones."""
++        bsz, heads, n, _ = key_states.shape
++        old = self._g
++        if old is not None and self._epoch != _NOISE_SEED["epoch"]:
++            old = None  # reset_noise: a new problem
++        if old is not None and (old.shape[:2] != (bsz, heads) or old.shape[-1] > n
++                                or not torch.allclose(self._fingerprint(key_states, old.shape[-1]), self._fp,
++                                                      rtol=1e-3, atol=1e-3)):
++            old = None  # the cache is not the one we compressed last: a new sequence
++            _PERSIST_STATS["persist_mismatch"] += 1
++        _PERSIST_STATS["persist_reuse" if old is not None else "persist_fresh"] += 1
++        m = 0 if old is None else old.shape[-1]
++        u = torch.rand((bsz, heads, n - m), generator=_generator(key_states.device, self.seed),
++                       device=key_states.device).clamp_(1e-10, 1 - 1e-10)
++        fresh = -torch.log(-torch.log(u))
++        return fresh if old is None else torch.cat([old, fresh], dim=-1)
++
++    def remember(self, g_all, indices, key_states_out):
++        """SR-KV-P: keep the draws of the kept candidates and of the window, in cache order."""
++        self._g = torch.cat([g_all[:, :, : -self.window_size].gather(-1, indices),
++                             g_all[:, :, -self.window_size :]], dim=-1)
++        self._fp = self._fingerprint(key_states_out, key_states_out.shape[-2])
++        self._epoch = _NOISE_SEED["epoch"]
++
++    def select(self, final_score, cos, g=None):
++        """Indices to keep among the candidates, shape (bsz, heads, budget - window).
++        g: SR-KV-P's stored Gumbel draws for the candidates, used in every round instead
++        of fresh noise."""
++        k = self.budget - self.window_size
++
++        if self.tau == 0 and self.beta == 0:
++            return final_score.topk(k, dim=-1).indices
++
++        z = final_score.float()
++        z = (z - z.mean(dim=-1, keepdim=True)) / (z.std(dim=-1, keepdim=True) + 1e-6)
++        scale = 1.0 / self.tau if self.tau > 0 else 1.0
++        gen = _generator(z.device, self.seed)
++
++        rounds = self.rounds if self.beta > 0 else 1
++        chosen = torch.zeros_like(z, dtype=torch.bool)
++        max_sim = torch.zeros_like(z)
++        picks = []
++        for r in range(rounds):
++            k_r = math.ceil((k - sum(p.shape[-1] for p in picks)) / (rounds - r))
++            s = (z - self.beta * max_sim) * scale
++            if self.tau > 0 and g is not None:
++                s = s + g
++            elif self.tau > 0:
++                u = torch.rand(z.shape, generator=gen, device=z.device).clamp_(1e-10, 1 - 1e-10)
++                s = s - torch.log(-torch.log(u))
++            s = s.masked_fill(chosen, float("-inf"))
++            t = s.topk(k_r, dim=-1).indices
++            picks.append(t)
++            chosen.scatter_(-1, t, True)
++            if self.beta > 0 and r < rounds - 1:
++                # cos is symmetric, so column j of row i is cos(k_i, k_j)
++                idx = t.unsqueeze(-2).expand(-1, -1, cos.shape[-2], -1)
++                max_sim = torch.maximum(max_sim, cos.gather(-1, idx).float().amax(dim=-1))
++        return torch.cat(picks, dim=-1)
++
++    def record_duplicates(self, indices, cos):
++        kept = cos.gather(-2, indices.unsqueeze(-1).expand(-1, -1, -1, cos.shape[-1]))
++        kept = kept.gather(-1, indices.unsqueeze(-2).expand(-1, -1, indices.shape[-1], -1))
++        best = kept.float().amax(dim=-1)  # diagonal is already 0
++        _DUP_STATS["events"] += 1
++        _DUP_STATS["kept"] += best.numel()
++        for t in _DUP_THRESHOLDS:
++            _DUP_STATS[f"dup@{t}"] += int((best > t).sum())
++
++    def update_kv(
++        self,
++        key_states,
++        query_states,
++        value_states,
++    ):
++        kv_cache_len = key_states.shape[-2]
++
++        if kv_cache_len < self.budget:
++            return key_states, value_states
++
++        if self.random:
++            indices = self.select_random(key_states)
++            if self.stats:
++                cos, _ = similarity_matrix_and_score(key_states, retain_ratio=self.retain_ratio,
++                                                     retain_direction=self.retain_direction)
++                self.record_duplicates(indices, cos[:, :, : -self.window_size, : -self.window_size])
++            return self.keep(key_states, value_states, indices)
++
++        # ---- R-KV scoring, identical to R1KV.update_kv ----
++        attn_weights = compute_attention_scores(query_states, key_states)
++        attn_weights_sum = (
++            nn.functional.softmax(
++                attn_weights[:, :, -self.window_size :, : -self.window_size],
++                dim=-1,
++                dtype=torch.float32,
++            )
++            .mean(dim=-2)
++            .to(query_states.dtype)
++        )
++        attn_cache = F.max_pool1d(
++            attn_weights_sum,
++            kernel_size=self.kernel_size,
++            padding=self.kernel_size // 2,
++            stride=1,
++        )
++        cos, similarity_cos = similarity_matrix_and_score(
++            key_states,
++            retain_ratio=self.retain_ratio,
++            retain_direction=self.retain_direction,
++        )
++        similarity_cos = similarity_cos[:, :, : -self.window_size]
++        cos = cos[:, :, : -self.window_size, : -self.window_size]
++        final_score = attn_cache * self.mix_lambda - similarity_cos * (1 - self.mix_lambda)
++
++        # ---- keep the prompt (rule E): pin its candidates; topk returns the +inf first ----
++        n_prompt = 0
++        if self.keep_prompt:
++            n_prompt = min(PROMPT_STATE["len"], self.budget - self.window_size)
++            if n_prompt:
++                final_score = final_score.clone()
++                final_score[..., :n_prompt] = float("inf")
++
++        # ---- SR-KV selection ----
++        # The penalty can use cosine of keys centred per head: raw key cosines are
++        # high almost everywhere (a shared direction), so raw maxcos barely varies.
++        # The duplicate diagnostic always uses raw cosine, so arms stay comparable.
++        pen = cos
++        if self.center and self.beta > 0:
++            kc = key_states[:, :, : -self.window_size, :].float()
++            kc = kc - kc.mean(dim=-2, keepdim=True)
++            kc = kc / (kc.norm(dim=-1, keepdim=True) + 1e-8)
++            pen = torch.matmul(kc, kc.transpose(-1, -2))
++            pen.diagonal(dim1=-2, dim2=-1).zero_()
++        if self.split:
++            v = value_states[:, :, : -self.window_size, :]
++            indices = self.select_split(final_score, pen, v.amax(dim=-1) - v.amin(dim=-1))
++        elif self.persist and self.tau > 0:
++            g_all = self.persistent_gumbel(key_states)
++            indices = self.select(final_score, pen, g=g_all[:, :, : -self.window_size])
++        else:
++            indices = self.select(final_score, pen)
++        if self.stats:
++            self.record_duplicates(indices, cos)
++            _DUP_STATS["stuck_events"] += int(LOOP_STATE["stuck"])
++        if self.keep_prompt and self.stats:
++            _KP_STATS["kp_events"] += 1
++            _KP_STATS["kp_pinned"] += n_prompt
++            _KP_STATS["kp_missing"] += n_prompt * indices.shape[0] * indices.shape[1] - int((indices < n_prompt).sum())
++        out = self.keep(key_states, value_states, indices)
++        if self.persist and self.tau > 0 and not self.split:
++            self.remember(g_all, indices, out[0])
++        return out
++
++    def keep(self, key_states, value_states, indices):
++        """Gather the selected candidates and append the recent window."""
++        indices = indices.unsqueeze(-1).expand(-1, -1, -1, key_states.shape[-1])
++        k_past_compress = key_states[:, :, : -self.window_size, :].gather(dim=2, index=indices)
++        v_past_compress = value_states[:, :, : -self.window_size, :].gather(dim=2, index=indices)
++        k_cur = key_states[:, :, -self.window_size :, :]
++        v_cur = value_states[:, :, -self.window_size :, :]
++        key_states = torch.cat([k_past_compress, k_cur], dim=2)
++        value_states = torch.cat([v_past_compress, v_cur], dim=2)
++        return key_states, value_states
+diff --git a/HuggingFace/rkv/force_answer.py b/HuggingFace/rkv/force_answer.py
+new file mode 100644
+index 0000000..96c5ebc
+--- /dev/null
++++ b/HuggingFace/rkv/force_answer.py
+@@ -0,0 +1,82 @@
++"""Forced-answer probe (experiment E2, Session 16).
++
++After model.generate() stops, continue each unfinished sample from its OWN cache (compressed by whatever method is
++patched in, or full for FullKV): feed an end-of-thinking suffix such as "\n</think>\n\nFinal answer: \\boxed{", then
++decode the answer greedily until the box closes. The question it answers: when a sample runs to the length cap, does
++the model still hold the answer (it failed to commit) or not (the information is gone)?
++
++Everything is fed one token at a time with the true position as cache_position, which is exactly how generate()
++decodes. So compression events still fire every divide_length steps, and RoPE positions continue from the real
++sequence length, not from the compressed cache length. tools/test_force_e2e4.py checks this against generate()
++itself, logit for logit.
++
++generate() appends its last sampled token without running it through the model, so the cache holds L - 1 positions
++for sequences of length L. The first token fed here is therefore sequences[:, -1], at position L - 1.
++"""
++import torch
++
++
++@torch.no_grad()
++def step(model, cache, tokens, pos):
++    """One decoding forward of tokens (B,) at true position pos. Returns next-token logits (B, V)."""
++    out = model(
++        input_ids=tokens[:, None],
++        past_key_values=cache,
++        cache_position=torch.tensor([pos], device=tokens.device),
++        use_cache=True,
++    )
++    return out.logits[:, -1, :]
++
++
++def brace_depth(text):
++    return text.count("{") - text.count("}")
++
++
++@torch.no_grad()
++def force_answer(model, cache, sequences, rows, suffix_ids, eos_id, decode, max_new=48):
++    """Force an answer for `rows` of a finished generate() call.
++
++    sequences: (B, L) token ids returned by generate (prompt + generation); cache: its past_key_values.
++    rows: the row indices to force. Every row is still fed (the cache is batched), and other rows' tokens are discarded.
++    suffix_ids: token ids of the forced suffix; decode: ids -> text (used to track the \\boxed{...} braces).
++    Returns {row: (continuation_ids, closed)}. closed is True when the box's braces balanced before max_new tokens or EOS.
++    """
++    rows = list(rows)
++    if not rows:
++        return {}
++    B, L = sequences.shape
++    dev = sequences.device
++    pos = L - 1
++    logits = step(model, cache, sequences[:, -1], pos)
++    pos += 1
++    for t in suffix_ids:
++        logits = step(model, cache, torch.full((B,), t, dtype=sequences.dtype, device=dev), pos)
++        pos += 1
++
++    start = brace_depth(decode(list(suffix_ids)))
++    depth = {r: start for r in rows}
++    cont = {r: [] for r in rows}
++    done = {r: start <= 0 for r in rows}
++    for _ in range(max_new):
++        nxt = logits.argmax(dim=-1)
++        for r in rows:
++            if done[r]:
++                continue
++            t = int(nxt[r])
++            if t == eos_id:
++                done[r] = True
++                continue
++            cont[r].append(t)
++            for ch in decode([t]):
++                if ch == "{":
++                    depth[r] += 1
++                elif ch == "}":
++                    depth[r] -= 1
++                    if depth[r] == 0:
++                        done[r] = True
++                        break
++        if all(done.values()):
++            break
++        logits = step(model, cache, nxt, pos)
++        pos += 1
++    return {r: (cont[r], depth[r] == 0) for r in rows}
+diff --git a/HuggingFace/rkv/kv_quant.py b/HuggingFace/rkv/kv_quant.py
+new file mode 100644
+index 0000000..dbcf144
+--- /dev/null
++++ b/HuggingFace/rkv/kv_quant.py
+@@ -0,0 +1,89 @@
++"""V2-Q (Session 25): simulated KV-cache quantization in the style of TurboQuant (Zandieh et al., arXiv 2504.19874,
++the MSE variant), so the spiral gate can keep ~4x more tokens in the same memory.
++
++Each key or value vector (one token, one KV head: head_dim numbers) is stored as
++  - its L2 norm, in float16, and
++  - `bits` per coordinate: the unit vector is turned by one fixed random orthogonal matrix, which makes every
++    coordinate close to N(0, 1/d) whatever outlier channels the input has; each coordinate times sqrt(d) is then
++    rounded to the nearest of 2^bits Lloyd-Max centroids for N(0, 1).
++Dequantizing reverses the steps. At 4 bits and d = 128 that is 4 x 128 + 16 = 528 bits per vector against
++16 x 128 = 2048 in bf16 (0.258 of the memory), so a 1984-token budget costs what 511.5 bf16 slots do.
++
++This is SIMULATED ("fake") quantization: the cache holds the dequantized bf16 values, so the accuracy effect is
++real but the memory saving is accounted, not allocated (torch's peak memory does not show it).
++Where it is applied (rkv/modeling.py, Llama attention): once, when a token's K/V is written to the cache, at
++prefill and at every decode step. Eviction only picks among stored entries, so nothing is quantized twice. Prefill
++attention uses the fresh K/V, as a quantized-cache server does; every later read sees the stored values.
++Left out: TurboQuant's 1-bit QJL residual (the inner-product-unbiased variant) and its outlier-channel split.
++"""
++import math
++
++import torch
++
++
++def lloyd_max_gaussian(bits, iters=500):
++    """Centroids (ascending, float64) of the 2^bits-level Lloyd-Max quantizer for N(0, 1).
++    Max (1960): 4 bits -> +-0.1284 ... +-2.7326, distortion 0.009497."""
++    n = 2 ** bits
++    p = (torch.arange(n, dtype=torch.float64) + 0.5) / n
++    c = math.sqrt(2) * torch.erfinv(2 * p - 1)  # start from the quantiles
++    inf = torch.tensor([math.inf], dtype=torch.float64)
++    pdf = lambda x: torch.exp(-x * x / 2) / math.sqrt(2 * math.pi)
++    cdf = lambda x: 0.5 * (1 + torch.erf(x / math.sqrt(2)))
++    for _ in range(iters):
++        t = (c[1:] + c[:-1]) / 2
++        a, b = torch.cat([-inf, t]), torch.cat([t, inf])
++        c = (pdf(a) - pdf(b)) / (cdf(b) - cdf(a))  # conditional mean of each cell
++    return c
++
++
++class KVQuant:
++    """Quantize-dequantize along the last dim. One instance is shared by every layer (one rotation, as in the paper).
++    Counters: `vectors` quantized and the squared error / squared norm sums, for the relative MSE of this problem."""
++
++    def __init__(self, bits, head_dim, seed=0):
++        if not 1 <= bits <= 8:
++            raise ValueError(f"kv_quant bits must be 1..8, got {bits}")
++        g = torch.Generator().manual_seed(seed)
++        q, r = torch.linalg.qr(torch.randn(head_dim, head_dim, generator=g, dtype=torch.float64))
++        q = q * torch.sign(torch.diagonal(r))  # Haar-distributed orthogonal matrix
++        c = lloyd_max_gaussian(bits)
++        self.bits, self.d, self.seed = bits, head_dim, seed
++        self._cpu = (q.float(), c.float(), ((c[1:] + c[:-1]) / 2).float())
++        self._dev = {}
++        self.reset()
++
++    def bits_per_vector(self):
++        return self.bits * self.d + 16
++
++    def reset(self):
++        self.vectors, self._err, self._ref = 0, 0.0, 0.0
++
++    def rel_mse(self):
++        """sum ||x - x_hat||^2 / sum ||x||^2 over every vector quantized since reset()."""
++        err = float(self._err) if not isinstance(self._err, float) else self._err
++        ref = float(self._ref) if not isinstance(self._ref, float) else self._ref
++        return err / ref if ref > 0 else 0.0
++
++    def _on(self, device):
++        if device not in self._dev:
++            self._dev[device] = tuple(t.to(device) for t in self._cpu)
++        return self._dev[device]
++
++    def __call__(self, x):
++        if x.shape[-1] != self.d:
++            raise ValueError(f"last dim {x.shape[-1]} != head_dim {self.d}")
++        if x.numel() == 0:
++            return x
++        rot, cen, thr = self._on(x.device)
++        xf = x.float()
++        norm = xf.norm(dim=-1, keepdim=True)
++        u = xf / norm.clamp_min(1e-30)
++        y = (u @ rot) * math.sqrt(self.d)
++        yq = cen[torch.bucketize(y, thr)] / math.sqrt(self.d)  # thresholds are midpoints: nearest centroid
++        xq = (yq @ rot.T) * norm.half().float()  # the norm is stored in float16
++        # counters stay on the device (no sync per call); read with rel_mse() at the end of a problem
++        self._err = self._err + ((xq - xf) ** 2).sum()
++        self._ref = self._ref + (xf ** 2).sum()
++        self.vectors += xf.numel() // self.d
++        return xq.to(x.dtype)
+diff --git a/HuggingFace/rkv/modeling.py b/HuggingFace/rkv/modeling.py
+index c354bdd..9f14076 100755
+--- a/HuggingFace/rkv/modeling.py
++++ b/HuggingFace/rkv/modeling.py
+@@ -18,18 +18,24 @@ from transformers.modeling_flash_attention_utils import FlashAttentionKwargs
+ 
+ from .compression import (
+     R1KV,
++    SRKV,
++    AvoKV,
+     SnapKV,
+     StreamingLLM,
+     H2O,
+-    AnalysisKV
++    AnalysisKV,
++    RecallKV,
+ )
+ 
+ KV_COMPRESSION_MAP = {
+     "rkv": R1KV,
++    "srkv": SRKV,
++    "avokv": AvoKV,
+     "snapkv": SnapKV,
+     "streamingllm": StreamingLLM,
+     "h2o": H2O,
+-    "analysiskv": AnalysisKV
++    "analysiskv": AnalysisKV,
++    "recallkv": RecallKV,
+ }
+ 
+ logger = logging.get_logger(__name__)
+@@ -95,6 +101,11 @@ def LlamaAttention_forward(
+     cos, sin = position_embeddings
+     query_states, key_states = apply_rotary_pos_emb(query_states, key_states, cos, sin)
+ 
++    # V2-Q (Session 25): K/V are quantized once, when they are written to the cache (rkv/kv_quant.py). Without a
++    # kv_quant on this layer `qz` is the identity, so every other arm runs exactly as before.
++    kv_quant = getattr(self, "kv_quant", None)
++    qz = kv_quant if kv_quant is not None else (lambda t: t)
++
+     if past_key_value is not None:
+         cache_kwargs = {"sin": sin, "cos": cos, "cache_position": cache_position}
+ 
+@@ -134,25 +145,28 @@ def LlamaAttention_forward(
+                 value_states,
+             )
+ 
++            # prefill: attention below uses the fresh key/value_states; the cache stores qz() of them
+             if self.config.update_kv is True:
+                 past_key_value.update(
+-                    key_states_compress,
+-                    value_states_compress,
++                    qz(key_states_compress),
++                    qz(value_states_compress),
+                     self.layer_idx,
+                     cache_kwargs,
+                 )
++                if hasattr(self.kv_cluster, "finalize"):  # AvoKV-E: one keep set for all layers
++                    self.kv_cluster.finalize(past_key_value, self.layer_idx)
+             else:
+                 past_key_value.update(
+-                    key_states,
+-                    value_states,
++                    qz(key_states),
++                    qz(value_states),
+                     self.layer_idx,
+                     cache_kwargs,
+                 )
+ 
+         elif self.config.compression is True:
+             key_states, value_states = past_key_value.update(
+-                key_states,
+-                value_states,
++                qz(key_states),
++                qz(value_states),
+                 self.layer_idx,
+                 cache_kwargs,
+             )
+@@ -166,9 +180,11 @@ def LlamaAttention_forward(
+             if self.config.update_kv is True:
+                 past_key_value.key_cache[self.layer_idx] = key_states_compress
+                 past_key_value.value_cache[self.layer_idx] = value_states_compress
++                if hasattr(self.kv_cluster, "finalize"):  # AvoKV-E: one keep set for all layers
++                    self.kv_cluster.finalize(past_key_value, self.layer_idx)
+         else:
+             key_states, value_states = past_key_value.update(
+-                key_states, value_states, self.layer_idx, cache_kwargs
++                qz(key_states), qz(value_states), self.layer_idx, cache_kwargs
+             )
+         # =============== decoding-time compression end ===============
+ 
+@@ -299,6 +315,8 @@ def Qwen2Attention_forward(
+                     self.layer_idx,
+                     cache_kwargs,
+                 )
++                if hasattr(self.kv_cluster, "finalize"):  # AvoKV-E: one keep set for all layers
++                    self.kv_cluster.finalize(past_key_value, self.layer_idx)
+             else:
+                 past_key_value.update(
+                     key_states,
+@@ -323,6 +341,8 @@ def Qwen2Attention_forward(
+             if self.config.update_kv is True:
+                 past_key_value.key_cache[self.layer_idx] = key_states_compress
+                 past_key_value.value_cache[self.layer_idx] = value_states_compress
++                if hasattr(self.kv_cluster, "finalize"):  # AvoKV-E: one keep set for all layers
++                    self.kv_cluster.finalize(past_key_value, self.layer_idx)
+         else:
+             key_states, value_states = past_key_value.update(
+                 key_states, value_states, self.layer_idx, cache_kwargs
+diff --git a/HuggingFace/run_math.py b/HuggingFace/run_math.py
+index 4ca04bb..af7f42e 100755
+--- a/HuggingFace/run_math.py
++++ b/HuggingFace/run_math.py
+@@ -1,13 +1,18 @@
+ import json
+ import random
+ import argparse
++import time
++import zlib
+ 
+ import numpy as np
+ from tqdm import tqdm
+ 
+ import torch
+-from transformers import AutoModelForCausalLM, AutoTokenizer
++from transformers import AutoModelForCausalLM, AutoTokenizer, StoppingCriteria, StoppingCriteriaList
+ from rkv.monkeypatch import replace_llama, replace_qwen2, replace_qwen3
++from rkv.compression.sr_kv import LOOP_STATE, PROMPT_STATE, repetition_fraction, reset_noise
++from rkv.force_answer import force_answer
++from rkv.kv_quant import KVQuant
+ 
+ dataset2key = {
+     "gsm8k": ["question", "answer"],
+@@ -32,6 +37,72 @@ def set_seed(seed):
+     torch.cuda.manual_seed_all(seed)
+ 
+ 
++class LoopWatch(StoppingCriteria):
++    """Never stops generation. Every `every` tokens, checks whether the output is
++    repeating itself and sets LOOP_STATE["stuck"], which SR-KV's Arm B reads.
++    Watching stops at </think>: the answer summary restates the reasoning, which
++    reads as repetition but is not a loop. Batch size 1 only. Does not touch the
++    RNG, so token sampling is unchanged."""
++
++    def __init__(self, prompt_len, thresh, think_end, every=32, warmup=512):
++        self.prompt_len, self.thresh, self.every, self.warmup = prompt_len, thresh, every, warmup
++        self.think_end = think_end
++        self.done_thinking = False
++        self.checks = self.hits = 0
++        self.first = None
++        LOOP_STATE["stuck"] = False
++
++    def __call__(self, input_ids, scores, **kwargs):
++        gen = input_ids.shape[1] - self.prompt_len
++        if not self.done_thinking and int(input_ids[0, -1]) == self.think_end:
++            self.done_thinking = True
++            LOOP_STATE["stuck"] = False
++        if not self.done_thinking and gen >= self.warmup and gen % self.every == 0:
++            start = max(self.prompt_len, input_ids.shape[1] - 4096 - 256)
++            stuck = repetition_fraction(input_ids[0, start:].tolist()) >= self.thresh
++            LOOP_STATE["stuck"] = stuck
++            self.checks += 1
++            self.hits += stuck
++            if stuck and self.first is None:
++                self.first = gen
++        return torch.zeros(input_ids.shape[0], dtype=torch.bool, device=input_ids.device)
++
++
++class SpiralGate(StoppingCriteria):
++    """V2, spiral-gated budget (Session 19). Never stops generation. Every `every` generated tokens
++    after `warmup`, counts the "Wait" tokens in each row's last `window` generated tokens. A row counts
++    only while it is still thinking (no </think> and no EOS yet). The first time any row reaches
++    `thresh`, every layer's compressor budget goes from `base` to `gated` for the rest of this generate
++    call. The whole batch moves: the K samples of a problem share one cache length. Until it fires, the
++    run is token-identical to the same run without the gate, because it reads input_ids only and never
++    touches the RNG. Thresholds pre-registered from the pilot split (OSINT round 4): 10 in 1024 tokens."""
++
++    def __init__(self, model, prompt_len, base, gated, wait_ids, think_end, eos_id,
++                 thresh=10, window=1024, warmup=1024, every=64):
++        self.clusters = [layer.self_attn.kv_cluster for layer in model.model.layers]
++        self.base, self.gated = base, gated
++        for c in self.clusters:  # a new problem starts at the base budget
++            c.budget = base
++        self.prompt_len, self.thresh, self.window, self.warmup, self.every = prompt_len, thresh, window, warmup, every
++        self.wait_ids = torch.tensor(wait_ids)
++        self.think_end, self.eos_id = think_end, eos_id
++        self.first = None  # generated tokens when the gate fired, None if it never did
++        self.checks = 0
++
++    def __call__(self, input_ids, scores, **kwargs):
++        gen = input_ids.shape[1] - self.prompt_len
++        if self.first is None and gen >= self.warmup and gen % self.every == 0:
++            self.checks += 1
++            g = input_ids[:, self.prompt_len:]
++            thinking = ~((g == self.think_end).any(dim=1) | (g == self.eos_id).any(dim=1))
++            waits = torch.isin(g[:, -self.window:], self.wait_ids.to(g.device)).sum(dim=1)
++            if bool((thinking & (waits >= self.thresh)).any()):
++                self.first = gen
++                for c in self.clusters:
++                    c.budget = self.gated
++        return torch.zeros(input_ids.shape[0], dtype=torch.bool, device=input_ids.device)
++
++
+ prompt_template = "You are given a math problem.\n\nProblem: {question}\n\n You need to solve the problem step by step. First, you need to provide the chain-of-thought, then provide the final answer.\n\n Provide the final answer in the format: Final answer:  \\boxed{{}}"
+ 
+ 
+@@ -65,6 +136,13 @@ def main(args):
+             prompts.append(prompt)
+             test_data.append(example)
+ 
++    if args.force_answer:
++        suffix_ids = tokenizer.encode(args.force_suffix, add_special_tokens=False)
++        decode = lambda ids: tokenizer.decode(ids, skip_special_tokens=True)
++    if args.gate_budget:
++        wait_ids = [tokenizer.encode(s, add_special_tokens=False) for s in ("Wait", " Wait")]
++        assert all(len(w) == 1 for w in wait_ids), f"'Wait' is not one token for this tokenizer: {wait_ids}"
++        wait_ids = [w[0] for w in wait_ids]
+ 
+     for i in tqdm(range(0, len(prompts), args.eval_batch_size)):
+         batch_prompts = prompts[i : i + args.eval_batch_size]
+@@ -92,11 +170,65 @@ def main(args):
+                     "top_p": args.top_p,
+                 }
+             )
+-
++        if args.force_answer:
++            # only so the cache comes back; sampling is unchanged
++            generation_kwargs["return_dict_in_generate"] = True
++
++        watch = None
++        if args.method == "srkv" and args.eval_batch_size * args.num_return_sequences == 1:
++            watch = LoopWatch(prompt_sequence_length, args.srkv_loop_thresh,
++                              tokenizer.encode("</think>", add_special_tokens=False)[-1])
++            generation_kwargs["stopping_criteria"] = StoppingCriteriaList([watch])
++
++        gate = None
++        if args.gate_budget:
++            gate = SpiralGate(model, prompt_sequence_length, args.kv_budget, args.gate_budget, wait_ids,
++                              tokenizer.encode("</think>", add_special_tokens=False)[-1], tokenizer.eos_token_id,
++                              args.gate_wait_thresh, args.gate_window, args.gate_warmup, args.gate_every)
++            generation_kwargs["stopping_criteria"] = StoppingCriteriaList(([watch] if watch else []) + [gate])
++
++        if args.seed_per_problem:
++            # Seed from the problem itself, not its position: a problem then draws the
++            # same tokens in every slice, independent of the problems run before it.
++            key = zlib.crc32(str(test_data[i].get("unique_id") or test_data[i]["question"]).encode())
++            set_seed((args.seed + key) % 2**31)
++            reset_noise((args.srkv_seed + key) % 2**31)
++            # R-KV compresses when model.length % divide_length == 0, but upstream never
++            # resets model.length between problems (rkv/modeling.py, CausalLM_forward), so
++            # each problem's compression steps depend on every earlier problem's length.
++            # Dropping it makes the next forward re-initialise it from this prompt, exactly
++            # as on the first problem of a fresh process. --no_counter_reset keeps upstream's
++            # carry-over (experiment E4: how much does the coupling move results?).
++            if not args.no_counter_reset:
++                model.__dict__.pop("length", None)
++        PROMPT_STATE["len"] = prompt_sequence_length
++        if kvq is not None:
++            kvq.reset()  # V2-Q counters are per problem
++
++        torch.cuda.synchronize()
++        torch.cuda.reset_peak_memory_stats()
++        start = time.perf_counter()
+         output = model.generate(
+             **tokenized_prompts,
+             **generation_kwargs,
+         )
++        torch.cuda.synchronize()
++        gen_seconds = time.perf_counter() - start
++        peak_mem_gb = torch.cuda.max_memory_allocated() / 2**30
++
++        forced, forced_seconds = {}, 0.0
++        if args.force_answer:
++            gen_out, output = output, output.sequences
++            # a row finished if it emitted EOS (pad is EOS here, so padding counts too); force the others
++            unfinished = [j for j in range(output.size(0))
++                          if not (output[j][prompt_sequence_length:] == tokenizer.eos_token_id).any()]
++            fstart = time.perf_counter()
++            for j, (ids, closed) in force_answer(model, gen_out.past_key_values, output, unfinished, suffix_ids,
++                                                 tokenizer.eos_token_id, decode, args.force_max_new).items():
++                forced[j] = (args.force_suffix + decode(ids), len(ids), closed)
++            torch.cuda.synchronize()
++            forced_seconds = time.perf_counter() - fstart
++            del gen_out
+ 
+         batch_token_stats = []
+         for j in range(output.size(0)):
+@@ -122,6 +254,7 @@ def main(args):
+         ]
+ 
+         torch.cuda.empty_cache()
++        kvq_stats = (kvq.vectors, round(kvq.rel_mse(), 6), kvq.bits) if kvq is not None else None
+ 
+         for j in range(len(batch_outputs)):
+             sample_idx = batch_token_stats[j]["sample_idx"]
+@@ -134,6 +267,22 @@ def main(args):
+             result["total_tokens"] = batch_token_stats[j]["total_tokens"]
+             result["sample_idx"] = batch_token_stats[j]["sample_idx"]
+             result["candidate_idx"] = batch_token_stats[j]["candidate_idx"]
++            # per generate call, so shared by the num_return_sequences rows of a problem
++            result["gen_seconds"], result["peak_mem_gb"] = round(gen_seconds, 2), round(peak_mem_gb, 2)
++            if watch is not None:
++                result["loop_checks"], result["loop_hits"], result["loop_first"] = watch.checks, watch.hits, watch.first
++            if gate is not None:
++                # per generate call, so shared by the num_return_sequences rows of a problem
++                result["gate_first"], result["gate_checks"] = gate.first, gate.checks
++            if kvq_stats is not None:
++                # per generate call: K/V vectors quantized (all layers, K and V) and their relative MSE
++                result["kvq_vectors"], result["kvq_rel_mse"], result["kvq_bits"] = kvq_stats
++            if args.force_answer:
++                # natural output above is untouched; forced_* is the answer when made to stop where generate stopped
++                f = forced.get(j)
++                result["finished"] = f is None
++                result["forced_output"], result["forced_tokens"], result["forced_closed"] = f if f else (None, 0, None)
++                result["forced_seconds"] = round(forced_seconds, 2)
+ 
+             fout.write(json.dumps(result, ensure_ascii=False) + "\n")
+ 
+@@ -144,6 +293,18 @@ def parse_arguments():
+     parser = argparse.ArgumentParser()
+ 
+     parser.add_argument("--seed", type=int, default=42)
++    parser.add_argument("--seed_per_problem", action="store_true",
++                        help="reseed token sampling and SR-KV noise from each problem's unique_id "
++                             "before its generate; default seeds once per run, as upstream does")
++    parser.add_argument("--no_counter_reset", action="store_true",
++                        help="with --seed_per_problem, keep upstream's never-reset compression counter "
++                             "(experiment E4); default resets it per problem")
++    parser.add_argument("--force_answer", action="store_true",
++                        help="experiment E2: after generate, give every sample that did not finish a forced "
++                             "end of thinking (--force_suffix) and decode its answer greedily from its own cache; "
++                             "written as forced_output next to the untouched natural output")
++    parser.add_argument("--force_suffix", type=str, default="\n</think>\n\nFinal answer: \\boxed{")
++    parser.add_argument("--force_max_new", type=int, default=48)
+     parser.add_argument("--dataset_path", type=str)
+     parser.add_argument("--save_path", type=str)
+     parser.add_argument("--model_path", type=str)
+@@ -161,7 +322,7 @@ def parse_arguments():
+         "--method",
+         type=str,
+         default=None,
+-        choices=["rkv", "fullkv", "snapkv", "streamingllm", "h2o"],
++        choices=["rkv", "srkv", "avokv", "fullkv", "snapkv", "streamingllm", "h2o", "recallkv"],
+     )
+     parser.add_argument("--kv_budget", type=int, default=None)
+     parser.add_argument("--window_size", type=int, default=8)
+@@ -169,6 +330,57 @@ def parse_arguments():
+     parser.add_argument("--mix_lambda", type=float, default=0.1)
+     parser.add_argument("--retain_ratio", type=float, default=0.2)
+     parser.add_argument("--update_kv", type=bool, default=True)
++    # SR-KV (method srkv); tau = beta = 0 is exactly R-KV
++    parser.add_argument("--srkv_tau", type=float, default=0.0)
++    parser.add_argument("--srkv_beta", type=float, default=0.0)
++    parser.add_argument("--srkv_rounds", type=int, default=4)
++    parser.add_argument("--srkv_seed", type=int, default=0)
++    parser.add_argument("--srkv_stats", action="store_true",
++                        help="record the duplicate diagnostic; written to $SRKV_STATS at exit")
++    parser.add_argument("--srkv_center", action="store_true",
++                        help="set penalty on cosine of per-head centred keys")
++    parser.add_argument("--srkv_protect", type=int, default=0,
++                        help="slots kept by value range (VaSE), sinks first")
++    parser.add_argument("--srkv_explore", type=int, default=0,
++                        help="slots filled by Gumbel sampling at srkv_tau after the importance slots")
++    parser.add_argument("--srkv_explore_stuck", type=int, default=-1,
++                        help="explore slots while the output is looping (Arm B); -1 = same as srkv_explore")
++    parser.add_argument("--srkv_sinks", type=int, default=4)
++    parser.add_argument("--srkv_random", action="store_true",
++                        help="random baseline: keep the prompt, uniform random subset of the rest per head")
++    parser.add_argument("--srkv_persist", action="store_true",
++                        help="SR-KV-P: draw each token's Gumbel noise once and keep it through every compression")
++    parser.add_argument("--srkv_keep_prompt", action="store_true",
++                        help="rule E (Session 34): R-KV's selection (tau = beta = 0) with the prompt always kept, same budget")
++    parser.add_argument("--srkv_loop_thresh", type=float, default=0.3,
++                        help="repeated 16-gram share in the last 256 tokens that counts as a loop (0.3: calibrated on the pilot, Session 12)")
++    # V2, spiral-gated budget (Session 19); see SpiralGate. 0 = off, and the run is unchanged.
++    # P2, layer-wise budgets (Session 22, ReasonAlloc's layer tier, arXiv 2606.11164); see tools/layer_profile.py
++    parser.add_argument("--layer_budgets", type=str, default=None,
++                        help="JSON file with a 'budgets' list, one budget per layer; must sum to kv_budget x layers "
++                             "(equal memory). Fixed for the whole run.")
++    parser.add_argument("--gate_budget", type=int, default=0,
++                        help="raise every layer's budget to this once a still-thinking sample says 'Wait' "
++                             ">= --gate_wait_thresh times in its last --gate_window tokens (rkv / srkv only)")
++    parser.add_argument("--gate_wait_thresh", type=int, default=10)
++    parser.add_argument("--gate_window", type=int, default=1024)
++    parser.add_argument("--gate_warmup", type=int, default=1024)
++    parser.add_argument("--gate_every", type=int, default=64)
++    # V2-Q (Session 25): simulated TurboQuant-style KV-cache quantization; see rkv/kv_quant.py. 0 = off (unchanged run).
++    parser.add_argument("--kv_quant_bits", type=int, default=0,
++                        help="store every cached K/V vector at this many bits per coordinate (random rotation + "
++                             "Lloyd-Max, fp16 norm); simulated, so memory is accounted, not allocated")
++    parser.add_argument("--kv_quant_seed", type=int, default=0, help="seed of the fixed random rotation")
++    # AvoKV-E (method avokv), reimplemented from arXiv 2610.03007; see rkv/compression/avokv.py
++    parser.add_argument("--avokv_delay", type=int, default=-1,
++                        help="W_delay; -1 = the paper's rule (32 for budget <= 512, 8 for budget >= 768)")
++    # RecallKV (method recallkv, rkv/compression/recall_kv.py); recall_slots = 0 is exactly R-KV
++    parser.add_argument("--recall_slots", type=int, default=0,
++                        help="cache slots (inside the budget) refilled at each compression from the store of evicted tokens")
++    parser.add_argument("--recall_block", type=int, default=16,
++                        help="store block size: the recall unit, indexed by its min/max key (Quest bound)")
++    parser.add_argument("--recall_offload", action="store_true",
++                        help="keep the store of evicted K/V in CPU memory (the index stays on the GPU)")
+     parser.add_argument(
+         "--retain_direction", type=str, default="last", choices=["last", "first"]
+     )
+@@ -211,6 +423,27 @@ if __name__ == "__main__":
+     args = parse_arguments()
+     if args.num_return_sequences > 1 and not args.do_sample:
+         raise ValueError("--num_return_sequences > 1 requires --do_sample")
++    if args.seed_per_problem and args.eval_batch_size > 1:
++        raise ValueError("--seed_per_problem seeds one problem at a time; take k samples with --num_return_sequences")
++    if args.no_counter_reset and not args.seed_per_problem:
++        raise ValueError("--no_counter_reset only changes the --seed_per_problem path (without it nothing is reset)")
++    if args.force_answer and args.eval_batch_size > 1:
++        raise ValueError("--force_answer feeds the suffix without a padding mask, so it needs --eval_batch_size 1")
++    if (args.method == "srkv" and args.srkv_explore_stuck >= 0 and args.srkv_explore_stuck != args.srkv_explore
++            and args.eval_batch_size * args.num_return_sequences > 1):
++        raise ValueError("loop-gated explore needs batch size 1: LOOP_STATE is one flag for the whole batch")
++    if args.layer_budgets and (args.method not in ("rkv", "srkv") or args.gate_budget):
++        raise ValueError("--layer_budgets sets R-KV / SR-KV budgets per layer; not with other methods or --gate_budget")
++    if args.gate_budget:
++        if args.method not in ("rkv", "srkv"):
++            raise ValueError("--gate_budget changes the R-KV / SR-KV compressor's budget; use --method rkv or srkv")
++        if args.gate_budget <= args.kv_budget:
++            raise ValueError("--gate_budget must be larger than --kv_budget")
++        if args.eval_batch_size > 1:
++            raise ValueError("--gate_budget gates one problem's samples together; take k samples with --num_return_sequences")
++    if args.kv_quant_bits:
++        if args.method == "fullkv" or "llama" not in args.model_path.lower():
++            raise ValueError("--kv_quant_bits is wired into the patched Llama attention only (not fullkv, Qwen)")
+     set_seed(args.seed)
+ 
+     args.dataset_name = args.dataset_path.split("/")[-1].split(".")[0]
+@@ -230,6 +463,29 @@ if __name__ == "__main__":
+         "compression": None,
+         "update_kv": args.update_kv
+     }
++    if args.method == "srkv":
++        compression_config["method_config"].update(
++            srkv_tau=args.srkv_tau,
++            srkv_beta=args.srkv_beta,
++            srkv_rounds=args.srkv_rounds,
++            srkv_seed=args.srkv_seed,
++            srkv_stats=args.srkv_stats,
++            srkv_center=args.srkv_center,
++            srkv_protect=args.srkv_protect,
++            srkv_explore=args.srkv_explore,
++            srkv_explore_stuck=args.srkv_explore_stuck,
++            srkv_sinks=args.srkv_sinks,
++            srkv_random=args.srkv_random,
++            srkv_persist=args.srkv_persist,
++            srkv_keep_prompt=args.srkv_keep_prompt,
++        )
++    if args.method == "avokv":
++        if "qwen3" in args.model_path.lower():
++            raise ValueError("avokv's all-layer finalize hook is wired for the Llama and Qwen2 attention only")
++        compression_config["method_config"].update(avokv_delay=args.avokv_delay)
++    if args.method == "recallkv":
++        compression_config["method_config"].update(recall_slots=args.recall_slots, recall_block=args.recall_block,
++                                                   recall_offload=args.recall_offload)
+     model_config = {
+         "divide_method": args.divide_method,
+         "divide_length": args.divide_length,
+@@ -267,6 +523,27 @@ if __name__ == "__main__":
+ 
+     model.config.update(model_config)
+ 
++    if args.layer_budgets:
++        budgets = json.load(open(args.layer_budgets))["budgets"]
++        layers = model.model.layers
++        assert len(budgets) == len(layers), f"{len(budgets)} budgets for {len(layers)} layers"
++        assert sum(budgets) == args.kv_budget * len(layers), \
++            f"budgets sum to {sum(budgets)}, not {args.kv_budget} x {len(layers)} (unequal memory)"
++        assert min(budgets) > args.window_size, "every layer budget must exceed the window"
++        for layer, b in zip(layers, budgets):
++            layer.self_attn.kv_cluster.budget = int(b)
++        print(f"layer budgets from {args.layer_budgets}: min {min(budgets)} max {max(budgets)} "
++              f"mean {sum(budgets) / len(budgets):.1f}")
++
++    kvq = None
++    if args.kv_quant_bits:
++        attn0 = model.model.layers[0].self_attn
++        kvq = KVQuant(args.kv_quant_bits, attn0.head_dim, args.kv_quant_seed)
++        for layer in model.model.layers:
++            layer.self_attn.kv_quant = kvq  # one shared quantizer (one rotation) for every layer
++        print(f"kv_quant: {args.kv_quant_bits} bits x {attn0.head_dim} + fp16 norm = {kvq.bits_per_vector()} bits "
++              f"per vector ({kvq.bits_per_vector() / (16 * attn0.head_dim):.3f} of bf16)")
++
+     if args.method.lower() != "fullkv":
+         model.newline_token_ids = [
+             tokenizer.encode("\n")[-1],

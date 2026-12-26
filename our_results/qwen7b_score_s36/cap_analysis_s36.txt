@@ -1,0 +1,34 @@
+
+=== math_kp_b512_q7b vs math_rkv_b512_q7b: 250 problems, k = 4 / 4
+accuracy  ref 73.1  arm 74.5
+cap rate  ref 13.3%  arm 15.1%
+decomposition of arm - ref (points, 95% CI over problems):
+  total                         +1.4 [ -0.7,  +3.5]
+  cap (more runs to the cap)    -0.2 [ -1.4,  +0.9]
+  finished (worse when done)    +1.6 [ -0.2,  +3.4]
+  capped-but-correct            +0.0 [ -0.4,  +0.4]
+  sensitivity, cap valued at the arm's own finished accuracy: cap   +0.6 [ -0.7,  +1.9]  finished   +0.8 [ -0.9,  +2.4]
+strata by the reference's solve rate on the problem:
+  ref always right  n=158  ref 100.0  arm  98.3  diff  -1.7  of which cap  -0.6  cap rate ref/arm  0.2/ 0.8%
+  ref sometimes     n= 50  ref  49.5  arm  56.5  diff  +7.0  of which cap  +0.9  cap rate ref/arm 23.5/22.5%
+  ref never right   n= 42  ref   0.0  arm   6.5  diff  +6.5  of which cap  +0.0  cap rate ref/arm 50.6/60.1%
+ref: 269 wrong samples, 131 of them capped (49%); capped tail zlib ratio median 0.321 (20/133 < 0.1), finished median 0.382
+arm: 255 wrong samples, 149 of them capped (58%); capped tail zlib ratio median 0.325 (12/151 < 0.1), finished median 0.382
+finished-sample length, arm / ref, on 229 problems where both finish: pooled 1.10x, median per problem 1.00x
+
+=== math_rand_b512_q7b vs math_rkv_b512_q7b: 250 problems, k = 4 / 4
+accuracy  ref 73.1  arm 79.1
+cap rate  ref 13.3%  arm 13.0%
+decomposition of arm - ref (points, 95% CI over problems):
+  total                         +6.0 [ +3.7,  +8.5]
+  cap (more runs to the cap)    +0.5 [ -0.7,  +1.8]
+  finished (worse when done)    +4.5 [ +2.5,  +6.7]
+  capped-but-correct            +1.0 [ +0.2,  +2.0]
+  sensitivity, cap valued at the arm's own finished accuracy: cap   +0.9 [ -0.5,  +2.4]  finished   +4.1 [ +2.2,  +6.2]
+strata by the reference's solve rate on the problem:
+  ref always right  n=158  ref 100.0  arm  99.2  diff  -0.8  of which cap  -0.8  cap rate ref/arm  0.2/ 0.9%
+  ref sometimes     n= 50  ref  49.5  arm  67.5  diff +18.0  of which cap  +5.1  cap rate ref/arm 23.5/18.0%
+  ref never right   n= 42  ref   0.0  arm  17.3  diff +17.3  of which cap  +0.0  cap rate ref/arm 50.6/52.4%
+ref: 269 wrong samples, 131 of them capped (49%); capped tail zlib ratio median 0.321 (20/133 < 0.1), finished median 0.382
+arm: 209 wrong samples, 118 of them capped (56%); capped tail zlib ratio median 0.272 (31/130 < 0.1), finished median 0.381
+finished-sample length, arm / ref, on 234 problems where both finish: pooled 0.90x, median per problem 1.00x

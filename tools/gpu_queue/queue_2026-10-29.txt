@@ -1,0 +1,32 @@
+# GPU queue -- one job per line, run top to bottom by ~/gpu_queue/runner.sh.
+#
+# Session 14. p_A died at 32/100 on 10-12 when WSL_KeepAlive hit its 72 h task limit, and
+# p_B never started, so the 10-18 queue below them was never reached. Reordered from
+# queue_2026-10-18.txt: every pilot arm the decision needs (A/B/D/F/G, ~17.5 h) runs before
+# the unconditional test-split baseline t_rkv_dup (~9 h), which then runs while they are
+# scored. ~26.5 h total.
+#
+# Arm A -- split budget: protect 64 (value range) / importance / explore 64 (tau 1.0).
+FROM=250 N=100 OUT=../../our_results/srkv_pilot SRKV_EXTRA="--srkv_center --srkv_protect 64 --srkv_explore 64" bash ../../tools/srkv_run.sh p_A 1.0 1 4
+#
+# Arm B -- Arm A, explore widens to 128 while LoopWatch fires.
+FROM=250 N=100 OUT=../../our_results/srkv_pilot SRKV_EXTRA="--srkv_center --srkv_protect 64 --srkv_explore 64 --srkv_explore_stuck 128" bash ../../tools/srkv_run.sh p_B 1.0 1 4
+#
+# Arm D -- loop-gated explore: explore 0 when calm (no RNG drawn), 128 while LoopWatch fires.
+FROM=250 N=100 OUT=../../our_results/srkv_pilot SRKV_EXTRA="--srkv_center --srkv_protect 64 --srkv_explore 0 --srkv_explore_stuck 128" bash ../../tools/srkv_run.sh p_D 1.0 1 4
+#
+# Arm F -- bolder split: protect 128 (VaSE's K/4) / explore 128.
+FROM=250 N=100 OUT=../../our_results/srkv_pilot SRKV_EXTRA="--srkv_center --srkv_protect 128 --srkv_explore 128" bash ../../tools/srkv_run.sh p_F 1.0 1 4
+#
+# Arm G -- best known cell (tau 0.25, beta 1 centred) with 8 selection rounds instead of 4.
+FROM=250 N=100 OUT=../../our_results/srkv_pilot SRKV_EXTRA=--srkv_center bash ../../tools/srkv_run.sh p_t025_b1c_r8 0.25 1 8
+#
+# R-KV on the test split WITH the duplicate diagnostic. tau = beta = 0 takes select()'s topk
+# short-circuit, so it should be byte-identical to the August rkv_b512 run -- check its first
+# rows against rkv_b512 before pairing. Missing test-split baseline for the W4 claim. ~9 h.
+N=250 OUT=../../our_results/srkv_test bash ../../tools/srkv_run.sh t_rkv_dup 0 0 1
+#
+# ---- DECISION POINT. Do not queue past here until A/B/D/F/G are scored. ----
+# The test-split run (~9 h) goes to whichever arm leads the pilot, paired against
+# t_rkv_dup and FullKV. If that is still tau 0.25 / beta 1 centred, it is:
+#   N=250 OUT=../../our_results/srkv_test SRKV_EXTRA=--srkv_center bash ../../tools/srkv_run.sh t_t025_b1c 0.25 1 4

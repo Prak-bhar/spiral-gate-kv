@@ -1,0 +1,9 @@
+# GPU queue -- one job per line, run top to bottom by ~/gpu_queue/runner.sh.
+#
+# Session 12: split-budget SR-KV on the held-out pilot 250-349, paired with p_t0 (R-KV),
+# p_t025_b1c and FullKV. 512 = 64 protected (value range, 4 sinks) + importance (beta 1,
+# centred, 4 rounds) + 64 explore (Gumbel, tau 1.0) + 8 window.
+# Arm A: fixed split.
+FROM=250 N=100 OUT=../../our_results/srkv_pilot SRKV_EXTRA="--srkv_center --srkv_protect 64 --srkv_explore 64" bash ../../tools/srkv_run.sh p_A 1.0 1 4
+# Arm B: as A, but the explore slice grows to 128 while the output is looping (LoopWatch, threshold 0.3).
+FROM=250 N=100 OUT=../../our_results/srkv_pilot SRKV_EXTRA="--srkv_center --srkv_protect 64 --srkv_explore 64 --srkv_explore_stuck 128" bash ../../tools/srkv_run.sh p_B 1.0 1 4

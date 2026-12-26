@@ -1,0 +1,33 @@
+== scoring math_fullkv_q7b
+== scoring math_rand_b512_q7b
+== scoring math_rkv_b1024_q7b
+== scoring math_rkv_b320_q7b
+
+== accuracies
+math_fullkv_q7b              91.4
+math_rand_b512_q7b           79.1
+math_rkv_b1024_q7b           81.6
+math_rkv_b320_q7b            66.6
+
+== next: cross-tabulate correctness against the compression trigger
+   python3 ../../tools/noise_control.py --runs /home/user/score_s34_20261207/qwen7b_score_s34 --dataset math
+== scoring math_rkvq_b1984_8b
+
+== accuracies
+math_rkvq_b1984_8b           78.8
+
+== next: cross-tabulate correctness against the compression trigger
+   python3 ../../tools/noise_control.py --runs /home/user/score_s34_20261207/grid_k4_score_s34 --dataset math
+== scoring aime24_gate_b512_8b
+== scoring aime24_rkv_b1024_8b
+== scoring aime24_rkv_b512_8b
+== scoring aime24_v2eq_b320_8b
+
+== accuracies
+aime24_gate_b512_8b          31.7
+aime24_rkv_b1024_8b          39.2
+aime24_rkv_b512_8b           23.3
+aime24_v2eq_b320_8b          32.5
+
+== next: cross-tabulate correctness against the compression trigger
+   python3 ../../tools/noise_control.py --runs /home/user/score_s34_20261207/aime24_score_s34 --dataset aime24

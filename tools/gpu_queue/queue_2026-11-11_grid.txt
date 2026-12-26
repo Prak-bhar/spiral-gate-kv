@@ -1,0 +1,25 @@
+# GPU queue -- Session 15: confirmatory grid, fixed protocol. See OSINT_PUBLICATION_STUDY_Nov2026.md.
+# Test split 0-249, K = 4 samples per problem, PERSEED = 1 (per-problem seed + compression-counter reset).
+# Outputs in our_results/grid_k4/. Each arm is roughly 16-32 h (K = 1 took 8-9 h; K = 4 measured at 2-4x).
+# Order = what every version of the paper needs first. Trim or reorder freely: touch ~/gpu_queue/PAUSE to stop
+# after the current arm. With the counter fix, slices are order-independent, so problems 350-499 can be added
+# later as separate FROM=350 N=150 jobs and merged.
+#
+# 1. R-KV b512. Run through the srkv path at tau = beta = 0 (byte-identical to R1KV) so it also writes the
+#    duplicate diagnostic. Its rows 0-2 are checked against proto_smoke2/s2k_a (METHOD=rkv) as soon as they land.
+K=4 PERSEED=1 N=250 OUT=../../our_results/grid_k4 bash ../../tools/srkv_run.sh rkv_b512 0 0 1
+# 2. FullKV, the lossless reference (~24 GB peak expected at 4 x 16k tokens; the card has 32 GB).
+METHOD=fullkv K=4 PERSEED=1 N=250 OUT=../../our_results/grid_k4 bash ../../tools/srkv_run.sh fullkv 0 0
+# 3. Random eviction b512 (keeps the prompt), testing Random Attention's claim (2609.03430) on R1-Llama-8B.
+K=4 PERSEED=1 N=250 OUT=../../our_results/grid_k4 SRKV_EXTRA=--srkv_random bash ../../tools/srkv_run.sh rand_b512 0 0 1
+# 4. SR-KV, the one cell frozen from the pilot: tau 0.25, beta 1, centred penalty, 4 rounds.
+K=4 PERSEED=1 N=250 OUT=../../our_results/grid_k4 SRKV_EXTRA=--srkv_center bash ../../tools/srkv_run.sh srkv_t025_b1c 0.25 1 4
+# 5. SnapKV b512.
+METHOD=snapkv K=4 PERSEED=1 N=250 OUT=../../our_results/grid_k4 bash ../../tools/srkv_run.sh snapkv_b512 0 0
+# 6-7. Budget 1024 (about R-KV's "34%" lossless point): R-KV and random.
+BUDGET=1024 K=4 PERSEED=1 N=250 OUT=../../our_results/grid_k4 bash ../../tools/srkv_run.sh rkv_b1024 0 0 1
+BUDGET=1024 K=4 PERSEED=1 N=250 OUT=../../our_results/grid_k4 SRKV_EXTRA=--srkv_random bash ../../tools/srkv_run.sh rand_b1024 0 0 1
+#
+# ---- Inserted on the box 2026-11-10 ~22:00 box time, while rkv_b512 ran (Session 15, AvoKV-E):
+#   before fullkv:  METHOD=avokv K=4 PERSEED=1 N=3 OUT=../../our_results/avokv_smoke bash ../../tools/srkv_run.sh avokv_s 0 0
+#   after fullkv:   METHOD=avokv K=4 PERSEED=1 N=250 OUT=../../our_results/grid_k4 bash ../../tools/srkv_run.sh avokv_b512 0 0

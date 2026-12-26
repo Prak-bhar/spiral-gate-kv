@@ -1,0 +1,31 @@
+# GPU queue -- one job per line, run top to bottom by ~/gpu_queue/runner.sh.
+#
+# Session 14, installed while p_A runs. The new protocol (per-problem seeds, K samples per
+# problem, random baseline, perf_counter timing) is smoke-tested on problems 0-2 before any
+# real run. Then the queue is empty again: the confirmatory grid is queued only after these
+# are read. ~1-1.5 h total.
+#
+# GPU unit tests (34 checks; already pass on CPU).
+mkdir -p ../../our_results/proto_smoke && PYTHONPATH=$PWD python3 ../../tools/test_srkv.py > ../../our_results/proto_smoke/test_srkv_gpu.log 2>&1
+#
+# S1 back-compat: old protocol, tau = beta = 0 -> must still be byte-identical to the August rkv_b512 rows 0-2.
+N=3 OUT=../../our_results/proto_smoke bash ../../tools/srkv_run.sh s1_compat 0 0 1
+#
+# S2 slice invariance: with PERSEED=1, problems 1 and 2 must come out identical whether the run starts at 0 or 1.
+PERSEED=1 N=3 OUT=../../our_results/proto_smoke bash ../../tools/srkv_run.sh s2_a 0 0 1
+PERSEED=1 FROM=1 N=2 OUT=../../our_results/proto_smoke bash ../../tools/srkv_run.sh s2_b 0 0 1
+#
+# S3-S7 batched K = 4 for every arm of the grid: runs, 4 distinct samples per problem, cost vs K = 1 (s2_a), peak memory.
+METHOD=rkv K=4 PERSEED=1 N=3 OUT=../../our_results/proto_smoke bash ../../tools/srkv_run.sh s3_rkv_k4 0 0
+K=4 PERSEED=1 N=3 OUT=../../our_results/proto_smoke SRKV_EXTRA=--srkv_center bash ../../tools/srkv_run.sh s4_srkv_k4 0.25 1 4
+K=4 PERSEED=1 N=3 OUT=../../our_results/proto_smoke SRKV_EXTRA=--srkv_random bash ../../tools/srkv_run.sh s5_rand_k4 0 0 1
+METHOD=fullkv K=4 PERSEED=1 N=3 OUT=../../our_results/proto_smoke bash ../../tools/srkv_run.sh s6_full_k4 0 0
+METHOD=snapkv K=4 PERSEED=1 N=3 OUT=../../our_results/proto_smoke bash ../../tools/srkv_run.sh s7_snap_k4 0 0
+#
+# ---- PARKED (Session 14): single-sample n = 100 pilot arms. At k = 1 the pilot can only detect
+# ~12-point differences (OSINT_PUBLICATION_STUDY_Oct2026.md), so these wait on the protocol.
+# FROM=250 N=100 OUT=../../our_results/srkv_pilot SRKV_EXTRA="--srkv_center --srkv_protect 64 --srkv_explore 64 --srkv_explore_stuck 128" bash ../../tools/srkv_run.sh p_B 1.0 1 4
+# FROM=250 N=100 OUT=../../our_results/srkv_pilot SRKV_EXTRA="--srkv_center --srkv_protect 64 --srkv_explore 0 --srkv_explore_stuck 128" bash ../../tools/srkv_run.sh p_D 1.0 1 4
+# FROM=250 N=100 OUT=../../our_results/srkv_pilot SRKV_EXTRA="--srkv_center --srkv_protect 128 --srkv_explore 128" bash ../../tools/srkv_run.sh p_F 1.0 1 4
+# FROM=250 N=100 OUT=../../our_results/srkv_pilot SRKV_EXTRA=--srkv_center bash ../../tools/srkv_run.sh p_t025_b1c_r8 0.25 1 8
+# N=250 OUT=../../our_results/srkv_test bash ../../tools/srkv_run.sh t_rkv_dup 0 0 1

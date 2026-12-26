@@ -1,0 +1,12 @@
+# GPU queue -- one job per line, run top to bottom by ~/gpu_queue/runner.sh.
+# Starts after the tau pilot (tmux "pilot") finishes. Edit freely.
+#
+# beta pilot, held-out 250-349: centred set penalty (SR-KV's fix for W4)
+FROM=250 N=100 OUT=../../our_results/srkv_pilot SRKV_EXTRA=--srkv_center bash ../../tools/srkv_run.sh p_t025_b1c 0.25 1 4
+FROM=250 N=100 OUT=../../our_results/srkv_pilot SRKV_EXTRA=--srkv_center bash ../../tools/srkv_run.sh p_t0_b1c 0 1 4
+FROM=250 N=100 OUT=../../our_results/srkv_pilot SRKV_EXTRA=--srkv_center bash ../../tools/srkv_run.sh p_t025_b2c 0.25 2 4
+# main test, problems 0-249, paired with rkv_b512 and FullKV. PROVISIONAL: tau = 0.25 is the
+# pilot's leader on 33 problems; re-check once p_t025 + p_t025b and p_t05 are scored.
+N=250 OUT=../../our_results/srkv_test bash ../../tools/srkv_run.sh t_t025 0.25 0 1
+# SnapKV at 512 on 0-249: outstanding since Session 7, independent of any SR-KV decision
+METHOD=snapkv N=250 OUT=../../our_results/math500_8b_sweep bash ../../tools/srkv_run.sh snapkv_b512 0 0

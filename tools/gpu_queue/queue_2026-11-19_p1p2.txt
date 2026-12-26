@@ -1,0 +1,95 @@
+# Session 22 (2026-11-19): P1 = SR-KV-P. The frozen SR-KV cell (tau 0.25, beta 1, centred, 4 rounds) + --srkv_persist:
+#   each token's Gumbel draw is made once and kept through every compression (OSINT round 5, section 3).
+#   One pre-registered config, so no pilot. Rules: "improves SR-KV" only if the paired CI vs srkv_t025_b1c excludes 0;
+#   "beats R-KV" only if the CI vs rkv_b512 is entirely above 0. Report it either way.
+#   Smoke on test problems 0, 2, 18: a tau = 0 run with --srkv_persist must equal grid rkv_b512 byte for byte (rule 1).
+K=4 PERSEED=1 ONLY=../../tools/e2_ids/gate_smoke.txt OUT=../../our_results/p1_smoke SRKV_EXTRA="--srkv_persist" bash ../../tools/srkv_run.sh p1_smoke_t0 0 0 1
+K=4 PERSEED=1 ONLY=../../tools/e2_ids/gate_smoke.txt OUT=../../our_results/p1_smoke SRKV_EXTRA="--srkv_center --srkv_persist" bash ../../tools/srkv_run.sh p1_smoke 0.25 1 4
+python3 ../../tools/check_persist_smoke.py ../../our_results/p1_smoke ../../our_results/grid_k4 > ../../our_results/p1_smoke/check.log 2>&1
+# Session 22: P2 = layer-wise budgets (ReasonAlloc's layer tier, arXiv 2606.11164) at its published settings (rho 0.93,
+#   gamma 0.5, clip [0.25, 2] x 512), equal memory (sum 16384). Offline profile: 8 held-out problems (rows 350-499,
+#   random.Random(0)), FullKV traces up to 2048 tokens (~15 min). See tools/layer_profile.py. Rule 3 (OSINT round 5): P2 is an
+#   SR-KV gain only if SR-KV-P + alloc beats R-KV + alloc (the control); otherwise report "allocation helps both".
+mkdir -p ../../our_results/p2_alloc && python3 ../../tools/layer_profile.py --out ../../our_results/p2_alloc/layer_budgets_b512.json > ../../our_results/p2_alloc/profile.log 2>&1
+[ -f ../../our_results/p2_alloc/layer_budgets_b512.json ] && K=4 PERSEED=1 ONLY=../../tools/e2_ids/gate_smoke.txt OUT=../../our_results/p2_smoke RUN_EXTRA="--layer_budgets ../../our_results/p2_alloc/layer_budgets_b512.json" bash ../../tools/srkv_run.sh rkv_alloc_smoke 0 0 1
+[ -f ../../our_results/p2_alloc/layer_budgets_b512.json ] && K=4 PERSEED=1 ONLY=../../tools/e2_ids/gate_smoke.txt OUT=../../our_results/p2_smoke SRKV_EXTRA="--srkv_center --srkv_persist" RUN_EXTRA="--layer_budgets ../../our_results/p2_alloc/layer_budgets_b512.json" bash ../../tools/srkv_run.sh srkvp_alloc_smoke 0.25 1 4
+mkdir -p ../../our_results/p2_smoke && python3 ../../tools/check_alloc_smoke.py ../../our_results/p2_smoke ../../our_results/p2_alloc/layer_budgets_b512.json ../../our_results/grid_k4 ../../our_results/p1_smoke > ../../our_results/p2_smoke/check.log 2>&1
+#   P1 test split 0-249, 50-problem chunks (index restarts at 0 in each chunk: add FROM when merging). Each runs only if the smoke wrote PASS.
+[ -f ../../our_results/p1_smoke/PASS ] && K=4 PERSEED=1 FROM=0 N=50 OUT=../../our_results/grid_k4 SRKV_EXTRA="--srkv_center --srkv_persist" bash ../../tools/srkv_run.sh srkvp_t025_b1c_0 0.25 1 4
+[ -f ../../our_results/p1_smoke/PASS ] && K=4 PERSEED=1 FROM=50 N=50 OUT=../../our_results/grid_k4 SRKV_EXTRA="--srkv_center --srkv_persist" bash ../../tools/srkv_run.sh srkvp_t025_b1c_50 0.25 1 4
+[ -f ../../our_results/p1_smoke/PASS ] && K=4 PERSEED=1 FROM=100 N=50 OUT=../../our_results/grid_k4 SRKV_EXTRA="--srkv_center --srkv_persist" bash ../../tools/srkv_run.sh srkvp_t025_b1c_100 0.25 1 4
+[ -f ../../our_results/p1_smoke/PASS ] && K=4 PERSEED=1 FROM=150 N=50 OUT=../../our_results/grid_k4 SRKV_EXTRA="--srkv_center --srkv_persist" bash ../../tools/srkv_run.sh srkvp_t025_b1c_150 0.25 1 4
+[ -f ../../our_results/p1_smoke/PASS ] && K=4 PERSEED=1 FROM=200 N=50 OUT=../../our_results/grid_k4 SRKV_EXTRA="--srkv_center --srkv_persist" bash ../../tools/srkv_run.sh srkvp_t025_b1c_200 0.25 1 4
+# Session 22: P2 test split 0-249, SR-KV-P + alloc and its R-KV + alloc control interleaved by chunk, so a partial run stays paired.
+[ -f ../../our_results/p1_smoke/PASS ] && [ -f ../../our_results/p2_smoke/PASS ] && K=4 PERSEED=1 FROM=0 N=50 OUT=../../our_results/grid_k4 SRKV_EXTRA="--srkv_center --srkv_persist" RUN_EXTRA="--layer_budgets ../../our_results/p2_alloc/layer_budgets_b512.json" bash ../../tools/srkv_run.sh srkvp_alloc_b512_0 0.25 1 4
+[ -f ../../our_results/p2_smoke/PASS ] && K=4 PERSEED=1 FROM=0 N=50 OUT=../../our_results/grid_k4 RUN_EXTRA="--layer_budgets ../../our_results/p2_alloc/layer_budgets_b512.json" bash ../../tools/srkv_run.sh rkv_alloc_b512_0 0 0 1
+[ -f ../../our_results/p1_smoke/PASS ] && [ -f ../../our_results/p2_smoke/PASS ] && K=4 PERSEED=1 FROM=50 N=50 OUT=../../our_results/grid_k4 SRKV_EXTRA="--srkv_center --srkv_persist" RUN_EXTRA="--layer_budgets ../../our_results/p2_alloc/layer_budgets_b512.json" bash ../../tools/srkv_run.sh srkvp_alloc_b512_50 0.25 1 4
+[ -f ../../our_results/p2_smoke/PASS ] && K=4 PERSEED=1 FROM=50 N=50 OUT=../../our_results/grid_k4 RUN_EXTRA="--layer_budgets ../../our_results/p2_alloc/layer_budgets_b512.json" bash ../../tools/srkv_run.sh rkv_alloc_b512_50 0 0 1
+[ -f ../../our_results/p1_smoke/PASS ] && [ -f ../../our_results/p2_smoke/PASS ] && K=4 PERSEED=1 FROM=100 N=50 OUT=../../our_results/grid_k4 SRKV_EXTRA="--srkv_center --srkv_persist" RUN_EXTRA="--layer_budgets ../../our_results/p2_alloc/layer_budgets_b512.json" bash ../../tools/srkv_run.sh srkvp_alloc_b512_100 0.25 1 4
+[ -f ../../our_results/p2_smoke/PASS ] && K=4 PERSEED=1 FROM=100 N=50 OUT=../../our_results/grid_k4 RUN_EXTRA="--layer_budgets ../../our_results/p2_alloc/layer_budgets_b512.json" bash ../../tools/srkv_run.sh rkv_alloc_b512_100 0 0 1
+[ -f ../../our_results/p1_smoke/PASS ] && [ -f ../../our_results/p2_smoke/PASS ] && K=4 PERSEED=1 FROM=150 N=50 OUT=../../our_results/grid_k4 SRKV_EXTRA="--srkv_center --srkv_persist" RUN_EXTRA="--layer_budgets ../../our_results/p2_alloc/layer_budgets_b512.json" bash ../../tools/srkv_run.sh srkvp_alloc_b512_150 0.25 1 4
+[ -f ../../our_results/p2_smoke/PASS ] && K=4 PERSEED=1 FROM=150 N=50 OUT=../../our_results/grid_k4 RUN_EXTRA="--layer_budgets ../../our_results/p2_alloc/layer_budgets_b512.json" bash ../../tools/srkv_run.sh rkv_alloc_b512_150 0 0 1
+[ -f ../../our_results/p1_smoke/PASS ] && [ -f ../../our_results/p2_smoke/PASS ] && K=4 PERSEED=1 FROM=200 N=50 OUT=../../our_results/grid_k4 SRKV_EXTRA="--srkv_center --srkv_persist" RUN_EXTRA="--layer_budgets ../../our_results/p2_alloc/layer_budgets_b512.json" bash ../../tools/srkv_run.sh srkvp_alloc_b512_200 0.25 1 4
+[ -f ../../our_results/p2_smoke/PASS ] && K=4 PERSEED=1 FROM=200 N=50 OUT=../../our_results/grid_k4 RUN_EXTRA="--layer_budgets ../../our_results/p2_alloc/layer_budgets_b512.json" bash ../../tools/srkv_run.sh rkv_alloc_b512_200 0 0 1
+# Session 16b (11-13 11:24 IST): after a boot loop Windows rolled back to 11 22H2 (22621.4317), driver back to 582.16 = the grid's original setup. driver_check now tests the rollback.
+# Session 16 (2026-11-13): a Windows 25H2 upgrade rebooted the box mid-FullKV and dropped the NVIDIA driver; reinstalled 582.99 (was 582.16).
+# FullKV had problems 0-99 (400 rows, kept in grid_k4/math_fullkv_8b.jsonl, copy in ~/backup_s16). Do NOT re-queue "fullkv N=250":
+# srkv_run.sh would move the partial file aside and redo 0-99. The rest runs as FROM=100 N=150 (index restarts at 0: add 100 when merging).
+# Driver check: FullKV problems 0-2 on the new driver, to compare with grid_k4 rows 0-11 (old driver).
+# Session 16b: FullKV 100-249 split into 50-problem jobs (~8 h each), so a reboot loses at most one chunk (srkv_run.sh redoes a partial file from scratch).
+# Session 16: E2/E4 GPU smoke on the new run_math.py (~40 min), then a gate. Any failed check touches PAUSE,
+#   so nothing else runs on the new code until someone looks (../../our_results/e2e4_smoke/check.log).
+# Session 16: E2, forced-answer probe on R-KV b512's 48 problems with >= 1 capped sample (2 jobs, ~4.2 h each).
+#   Natural rows must equal grid_k4 rkv_b512; forced_output = the answer when made to stop at the 16k cap.
+# GPU queue -- Session 15: confirmatory grid, fixed protocol. See OSINT_PUBLICATION_STUDY_Nov2026.md.
+# Test split 0-249, K = 4 samples per problem, PERSEED = 1 (per-problem seed + compression-counter reset).
+# Outputs in our_results/grid_k4/. Each arm is roughly 16-32 h (K = 1 took 8-9 h; K = 4 measured at 2-4x).
+# Order = what every version of the paper needs first. Trim or reorder freely: touch ~/gpu_queue/PAUSE to stop
+# after the current arm. With the counter fix, slices are order-independent, so problems 350-499 can be added
+# later as separate FROM=350 N=150 jobs and merged.
+#
+# 1. R-KV b512. Run through the srkv path at tau = beta = 0 (byte-identical to R1KV) so it also writes the
+#    duplicate diagnostic. Its rows 0-2 are checked against proto_smoke2/s2k_a (METHOD=rkv) as soon as they land.
+# 2. FullKV, the lossless reference (~24 GB peak expected at 4 x 16k tokens; the card has 32 GB).
+# Session 15: AvoKV-E (impl., arXiv 2610.03007) GPU smoke on problems 0-2, K = 4, PERSEED. ~10 min. CPU tests: 21/21 + tiny-model.
+# Session 15: AvoKV-E (impl.) full arm, after FullKV so the smoke can be read first. Delete this line to hold it.
+# Session 16b: split into 50-problem chunks, tag_<FROM>; index restarts at 0 in each chunk (add FROM when merging), dup_*.json counts add across chunks.
+# 3. Random eviction b512 (keeps the prompt), testing Random Attention's claim (2609.03430) on R1-Llama-8B.
+# Session 16b: split into 50-problem chunks, tag_<FROM>; index restarts at 0 in each chunk (add FROM when merging), dup_*.json counts add across chunks.
+# 4. SR-KV, the one cell frozen from the pilot: tau 0.25, beta 1, centred penalty, 4 rounds.
+# Session 16b: split into 50-problem chunks, tag_<FROM>; index restarts at 0 in each chunk (add FROM when merging), dup_*.json counts add across chunks.
+# 5. SnapKV b512.
+# Session 16b: split into 50-problem chunks, tag_<FROM>; index restarts at 0 in each chunk (add FROM when merging), dup_*.json counts add across chunks.
+# Session 19: V2 = spiral-gated budget. b512; once any still-thinking sample says "Wait" >= 10 times in its last 1024 tokens,
+#   the problem's budget goes to 1024 (whole batch). Threshold pre-registered from pilot-split R-KV outputs (OSINT round 4).
+#   Smoke on test problems 0, 2, 18: never-fired problems must equal grid rkv_b512 byte for byte. Writes gate_smoke/PASS if all pass.
+# Session 19 (2026-11-17): V1 = R-KV with a lighter redundancy penalty (score = lambda*attn - (1-lambda)*redundancy; default lambda 0.1).
+#   Pilot split 250-349, K=4, PERSEED, srkv path at tau=beta=0 rounds=1 (== R-KV, writes dup stats). The R-KV reference runs first.
+#   Pre-registered rule (OSINT round 4): a lambda goes to the test split only if >= +2 points vs rkv_b512_p AND fewer cap hits.
+#   Chunk index restarts at 0: add FROM when merging.
+# Session 19: V2 test split 0-249 (one pre-registered config, so no pilot). Each job runs only if the smoke wrote PASS.
+# Session 19: R-KV b1024 100-249 moved up: V2 is compared with R-KV at equal mean budget (b512 and b1024 on the test split).
+# Session 19: V1 test split 0-249 for BOTH lambdas, pre-queued so the GPU never idles. After the pilot is scored,
+#   DELETE the chunks of any lambda that fails the rule above. (V2 spiral-gate smoke + test go above these when ready.)
+# 6-7. Budget 1024 (about R-KV's "34%" lossless point): R-KV and random.
+# Session 16b: split into 50-problem chunks, tag_<FROM>; index restarts at 0 in each chunk (add FROM when merging), dup_*.json counts add across chunks.
+# Session 16b: split into 50-problem chunks, tag_<FROM>; index restarts at 0 in each chunk (add FROM when merging), dup_*.json counts add across chunks.
+BUDGET=1024 K=4 PERSEED=1 FROM=0 N=50 OUT=../../our_results/grid_k4 SRKV_EXTRA=--srkv_random bash ../../tools/srkv_run.sh rand_b1024_0 0 0 1
+BUDGET=1024 K=4 PERSEED=1 FROM=50 N=50 OUT=../../our_results/grid_k4 SRKV_EXTRA=--srkv_random bash ../../tools/srkv_run.sh rand_b1024_50 0 0 1
+BUDGET=1024 K=4 PERSEED=1 FROM=100 N=50 OUT=../../our_results/grid_k4 SRKV_EXTRA=--srkv_random bash ../../tools/srkv_run.sh rand_b1024_100 0 0 1
+BUDGET=1024 K=4 PERSEED=1 FROM=150 N=50 OUT=../../our_results/grid_k4 SRKV_EXTRA=--srkv_random bash ../../tools/srkv_run.sh rand_b1024_150 0 0 1
+BUDGET=1024 K=4 PERSEED=1 FROM=200 N=50 OUT=../../our_results/grid_k4 SRKV_EXTRA=--srkv_random bash ../../tools/srkv_run.sh rand_b1024_200 0 0 1
+# Session 16: E4, R-KV b512 with upstream's never-reset counter, same per-problem seeds as grid_k4 rkv_b512
+#   (5 chunks, ~2.8 h each; each chunk's first problem starts fresh, as upstream's first problem does).
+K=4 PERSEED=1 FROM=0 N=50 OUT=../../our_results/e2e4 RUN_EXTRA=--no_counter_reset bash ../../tools/srkv_run.sh e4_rkv_b512_nr_0 0 0 1
+K=4 PERSEED=1 FROM=50 N=50 OUT=../../our_results/e2e4 RUN_EXTRA=--no_counter_reset bash ../../tools/srkv_run.sh e4_rkv_b512_nr_50 0 0 1
+K=4 PERSEED=1 FROM=100 N=50 OUT=../../our_results/e2e4 RUN_EXTRA=--no_counter_reset bash ../../tools/srkv_run.sh e4_rkv_b512_nr_100 0 0 1
+K=4 PERSEED=1 FROM=150 N=50 OUT=../../our_results/e2e4 RUN_EXTRA=--no_counter_reset bash ../../tools/srkv_run.sh e4_rkv_b512_nr_150 0 0 1
+K=4 PERSEED=1 FROM=200 N=50 OUT=../../our_results/e2e4 RUN_EXTRA=--no_counter_reset bash ../../tools/srkv_run.sh e4_rkv_b512_nr_200 0 0 1
+# Session 22: V1 lambda 0.3 test chunks PARKED (V1 failed its pre-registered pilot rule on 11-18; OSINT round 4).
+#   Not deleted: remove the '#PARKED ' prefix to run them.
+#PARKED K=4 PERSEED=1 FROM=0 N=50 OUT=../../our_results/grid_k4 RUN_EXTRA="--mix_lambda 0.3" bash ../../tools/srkv_run.sh lam03_b512_0 0 0 1
+#PARKED K=4 PERSEED=1 FROM=50 N=50 OUT=../../our_results/grid_k4 RUN_EXTRA="--mix_lambda 0.3" bash ../../tools/srkv_run.sh lam03_b512_50 0 0 1
+#PARKED K=4 PERSEED=1 FROM=100 N=50 OUT=../../our_results/grid_k4 RUN_EXTRA="--mix_lambda 0.3" bash ../../tools/srkv_run.sh lam03_b512_100 0 0 1
+#PARKED K=4 PERSEED=1 FROM=150 N=50 OUT=../../our_results/grid_k4 RUN_EXTRA="--mix_lambda 0.3" bash ../../tools/srkv_run.sh lam03_b512_150 0 0 1
+#PARKED K=4 PERSEED=1 FROM=200 N=50 OUT=../../our_results/grid_k4 RUN_EXTRA="--mix_lambda 0.3" bash ../../tools/srkv_run.sh lam03_b512_200 0 0 1

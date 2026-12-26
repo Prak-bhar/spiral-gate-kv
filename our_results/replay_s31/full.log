@@ -1,0 +1,43 @@
+Wed Dec  2 02:17:33 PST 2026
+Loading checkpoint shards:   0%|          | 0/2 [00:00<?, ?it/s]Loading checkpoint shards: 100%|██████████| 2/2 [00:00<00:00, 83.17it/s]
+`cache.key_cache[idx]` is deprecated and will be removed in v4.56.0. Use `cache.layers[idx].keys` instead.
+`cache.value_cache[idx]` is deprecated and will be removed in v4.56.0. Use `cache.layers[idx].values` instead.
+test/prealgebra/1139.json:0 rkv    P=206 replayed 1536 (run 8836, retok 8836) digits 21%  agree 89%  10 compressions  mean kept: prompt 0.56 digit 0.56 other 0.53  [872 s]
+test/prealgebra/1139.json:0 random P=206 replayed 1536 (run 8836, retok 8836) digits 21%  agree 87%  10 compressions  mean kept: prompt 1.00 digit 0.47 other 0.43  [874 s]
+test/intermediate_algebra/279.json:0 rkv    P=146 replayed 1536 (run 10293, retok 10293) digits 17%  agree 94%  10 compressions  mean kept: prompt 0.70 digit 0.52 other 0.51  [872 s]
+test/intermediate_algebra/279.json:0 random P=146 replayed 1536 (run 10293, retok 10293) digits 17%  agree 94%  10 compressions  mean kept: prompt 1.00 digit 0.49 other 0.47  [870 s]
+test/algebra/1837.json:0 rkv    P=185 replayed 1536 (run 12649, retok 12649) digits 20%  agree 93%  10 compressions  mean kept: prompt 0.63 digit 0.55 other 0.52  [870 s]
+test/algebra/1837.json:0 random P=185 replayed 1536 (run 12649, retok 12649) digits 20%  agree 91%  10 compressions  mean kept: prompt 1.00 digit 0.50 other 0.44  [870 s]
+test/intermediate_algebra/1000.json:0 rkv    P=105 replayed 1536 (run 9130, retok 9130) digits 11%  agree 95%  9 compressions  mean kept: prompt 0.76 digit 0.57 other 0.54  [868 s]
+test/intermediate_algebra/1000.json:0 random P=105 replayed 1536 (run 9130, retok 9130) digits 11%  agree 95%  9 compressions  mean kept: prompt 1.00 digit 0.54 other 0.52  [869 s]
+test/intermediate_algebra/207.json:1 rkv    P=113 replayed 1536 (run 15190, retok 15190) digits 13%  agree 96%  9 compressions  mean kept: prompt 0.71 digit 0.59 other 0.54  [871 s]
+test/intermediate_algebra/207.json:1 random P=113 replayed 1536 (run 15190, retok 15190) digits 13%  agree 95%  9 compressions  mean kept: prompt 1.00 digit 0.54 other 0.51  [868 s]
+test/counting_and_probability/134.json:0 rkv    P=108 replayed 1536 (run 10180, retok 10180) digits 8%  agree 89%  9 compressions  mean kept: prompt 0.73 digit 0.63 other 0.54  [873 s]
+test/counting_and_probability/134.json:0 random P=108 replayed 1536 (run 10180, retok 10180) digits 8%  agree 87%  9 compressions  mean kept: prompt 1.00 digit 0.53 other 0.51  [864 s]
+test/algebra/1072.json:3 rkv    P=105 replayed 1536 (run 2976, retok 2976) digits 34%  agree 98%  9 compressions  mean kept: prompt 0.79 digit 0.59 other 0.52  [878 s]
+test/algebra/1072.json:3 random P=105 replayed 1536 (run 2976, retok 2976) digits 34%  agree 97%  9 compressions  mean kept: prompt 1.00 digit 0.55 other 0.50  [868 s]
+test/precalculus/285.json:0 rkv    P=101 replayed 1536 (run 2994, retok 2994) digits 12%  agree 95%  9 compressions  mean kept: prompt 0.75 digit 0.57 other 0.54  [867 s]
+test/precalculus/285.json:0 random P=101 replayed 1536 (run 2994, retok 2994) digits 12%  agree 94%  9 compressions  mean kept: prompt 1.00 digit 0.54 other 0.52  [867 s]
+QWEN_EXIT 0
+Wed Dec  2 06:09:39 PST 2026
+Loading checkpoint shards:   0%|          | 0/2 [00:00<?, ?it/s]Loading checkpoint shards:  50%|█████     | 1/2 [00:08<00:08,  8.78s/it]Loading checkpoint shards: 100%|██████████| 2/2 [00:11<00:00,  5.35s/it]Loading checkpoint shards: 100%|██████████| 2/2 [00:11<00:00,  5.87s/it]
+`cache.key_cache[idx]` is deprecated and will be removed in v4.56.0. Use `cache.layers[idx].keys` instead.
+`cache.value_cache[idx]` is deprecated and will be removed in v4.56.0. Use `cache.layers[idx].values` instead.
+test/prealgebra/1139.json:0 rkv    P=198 replayed 1536 (run 16186, retok 16186) digits 7%  agree 85%  10 compressions  mean kept: prompt 0.65 digit 0.59 other 0.51  [1013 s]
+test/prealgebra/1139.json:0 random P=198 replayed 1536 (run 16186, retok 16186) digits 7%  agree 84%  10 compressions  mean kept: prompt 1.00 digit 0.45 other 0.44  [955 s]
+test/intermediate_algebra/279.json:0 rkv    P=146 replayed 1536 (run 6391, retok 6391) digits 17%  agree 95%  10 compressions  mean kept: prompt 0.78 digit 0.50 other 0.50  [956 s]
+test/intermediate_algebra/279.json:0 random P=146 replayed 1536 (run 6391, retok 6391) digits 17%  agree 95%  10 compressions  mean kept: prompt 1.00 digit 0.49 other 0.47  [989 s]
+test/algebra/1837.json:0 rkv    P=182 replayed 1536 (run 4131, retok 4131) digits 12%  agree 88%  10 compressions  mean kept: prompt 0.75 digit 0.52 other 0.50  [955 s]
+test/algebra/1837.json:0 random P=182 replayed 1536 (run 4131, retok 4131) digits 12%  agree 88%  10 compressions  mean kept: prompt 1.00 digit 0.48 other 0.45  [959 s]
+test/intermediate_algebra/1000.json:0 rkv    P=105 replayed 1536 (run 9109, retok 9109) digits 6%  agree 91%  9 compressions  mean kept: prompt 0.84 digit 0.64 other 0.53  [964 s]
+test/intermediate_algebra/1000.json:0 random P=105 replayed 1536 (run 9109, retok 9109) digits 6%  agree 90%  9 compressions  mean kept: prompt 1.00 digit 0.56 other 0.52  [953 s]
+test/intermediate_algebra/207.json:2 rkv    P=113 replayed 1536 (run 6053, retok 6053) digits 13%  agree 94%  9 compressions  mean kept: prompt 0.81 digit 0.59 other 0.53  [951 s]
+test/intermediate_algebra/207.json:2 random P=113 replayed 1536 (run 6053, retok 6053) digits 13%  agree 93%  9 compressions  mean kept: prompt 1.00 digit 0.53 other 0.51  [955 s]
+test/counting_and_probability/134.json:0 rkv    P=108 replayed 1536 (run 8132, retok 8132) digits 7%  agree 87%  9 compressions  mean kept: prompt 0.82 digit 0.62 other 0.53  [954 s]
+test/counting_and_probability/134.json:0 random P=108 replayed 1536 (run 8132, retok 8132) digits 7%  agree 87%  9 compressions  mean kept: prompt 1.00 digit 0.54 other 0.51  [947 s]
+test/algebra/1072.json:0 rkv    P=102 replayed 794 (run 794, retok 794) digits 13%  agree 97%  3 compressions  mean kept: prompt 0.95 digit 0.87 other 0.79  [513 s]
+test/algebra/1072.json:0 random P=102 replayed 794 (run 794, retok 794) digits 13%  agree 97%  3 compressions  mean kept: prompt 1.00 digit 0.80 other 0.79  [490 s]
+test/precalculus/285.json:0 rkv    P=101 replayed 1536 (run 4268, retok 4268) digits 9%  agree 96%  9 compressions  mean kept: prompt 0.87 digit 0.52 other 0.53  [963 s]
+test/precalculus/285.json:0 random P=101 replayed 1536 (run 4268, retok 4268) digits 9%  agree 96%  9 compressions  mean kept: prompt 1.00 digit 0.53 other 0.52  [954 s]
+LLAMA_EXIT 0
+Wed Dec  2 10:11:08 PST 2026

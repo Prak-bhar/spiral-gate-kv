@@ -1,0 +1,11 @@
+== scoring math_rand_b512_8b
+== scoring math_snapkv_b512_8b
+== scoring math_srkv_t025_b1c_8b
+
+== accuracies
+math_rand_b512_8b            72.9
+math_snapkv_b512_8b          62.3
+math_srkv_t025_b1c_8b        66.5
+
+== next: cross-tabulate correctness against the compression trigger
+   python3 ../../tools/noise_control.py --runs /home/user/score_s19_20261117 --dataset math

@@ -1,0 +1,7 @@
+== scoring aime24_fullkv_8b
+
+== accuracies
+aime24_fullkv_8b             45.8
+
+== next: cross-tabulate correctness against the compression trigger
+   python3 ../../tools/noise_control.py --runs /home/user/score_s37_20261217/aime24_score_s37 --dataset aime24

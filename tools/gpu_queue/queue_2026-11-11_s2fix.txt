@@ -1,0 +1,11 @@
+# GPU queue -- Session 15. Counter-reset fix (run_math.py, --seed_per_problem only) re-tested on problems 0-2.
+# Outputs go to our_results/proto_smoke2/ so the failing 10-29 runs in proto_smoke/ stay as evidence. ~17 min.
+#
+# S1 back-compat: old protocol must still be byte-identical to the August rkv_b512 rows 0-2 (the fix does not touch this path).
+N=3 OUT=../../our_results/proto_smoke2 bash ../../tools/srkv_run.sh s1_compat 0 0 1
+# S2 slice invariance, K = 1: problems 1-2 must be identical whether the run starts at 0 or at 1.
+PERSEED=1 N=3 OUT=../../our_results/proto_smoke2 bash ../../tools/srkv_run.sh s2_a 0 0 1
+PERSEED=1 FROM=1 N=2 OUT=../../our_results/proto_smoke2 bash ../../tools/srkv_run.sh s2_b 0 0 1
+# S2 at K = 4 (the confirmatory grid's setting): all 4 samples of problems 1-2 must match.
+METHOD=rkv K=4 PERSEED=1 N=3 OUT=../../our_results/proto_smoke2 bash ../../tools/srkv_run.sh s2k_a 0 0
+METHOD=rkv K=4 PERSEED=1 FROM=1 N=2 OUT=../../our_results/proto_smoke2 bash ../../tools/srkv_run.sh s2k_b 0 0

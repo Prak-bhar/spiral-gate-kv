@@ -1,0 +1,11 @@
+== scoring math_rkv_alloc_b512_8b
+== scoring math_srkvp_alloc_b512_8b
+== scoring math_window_b512_8b
+
+== accuracies
+math_rkv_alloc_b512_8b       73.7
+math_srkvp_alloc_b512_8b     69.6
+math_window_b512_8b          52.7
+
+== next: cross-tabulate correctness against the compression trigger
+   python3 ../../tools/noise_control.py --runs /home/user/score_s25_20261122 --dataset math

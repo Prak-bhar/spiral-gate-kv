@@ -1,0 +1,17 @@
+# Session 37 (2026-12-17): AIME24 (Llama-8B), all 30 problems, K = 4, FullKV complete (fullkv_0 + fullkv_15, box ~/score_s37_20261217).
+# Other arms copied from aime24_score_s34 (byte-identical). FullKV budget given as 1000000 (never evicts). Descriptive only (rule D).
+our_results/aime24_score_s37  AIME24, 30 problems x K = 4; reference rkv_b512; descriptive only (rule D)
+arm              budget    acc   cap%  tokens  slot-steps  fired   diff vs rkv_b512 [95% CI]
+rkv_b512            512   23.3   65.8   12919     7.359 M      -
+v2eq_b320      320->768   32.5   56.7   12199     9.105 M  29/30    +9.2 [ +2.5, +15.8]  (+11 / -2)
+gate_b512     512->1024   31.7   55.0   12334    12.038 M  28/30    +8.3 [ +3.3, +15.0]  (+8 / -0)
+rkv_b1024          1024   39.2   51.7   12031    12.663 M      -   +15.8 [ +7.5, +25.0]  (+14 / -2)
+fullkv          1000000   45.8   30.0   10410    68.875 M      -   +22.5 [+13.3, +32.5]  (+17 / -1)
+
+# reference = FullKV
+arm              budget    acc   cap%  tokens  slot-steps  fired   diff vs fullkv [95% CI]
+fullkv          1000000   45.8   30.0   10410    68.875 M      -
+rkv_b512            512   23.3   65.8   12919     7.359 M      -   -22.5 [-32.5, -13.3]  (+1 / -17)
+v2eq_b320      320->768   32.5   56.7   12199     9.105 M  29/30   -13.3 [-23.3,  -4.2]  (+3 / -13)
+gate_b512     512->1024   31.7   55.0   12334    12.038 M  28/30   -14.2 [-22.5,  -5.8]  (+2 / -13)
+rkv_b1024          1024   39.2   51.7   12031    12.663 M      -    -6.7 [-15.8,  +2.5]  (+5 / -11)

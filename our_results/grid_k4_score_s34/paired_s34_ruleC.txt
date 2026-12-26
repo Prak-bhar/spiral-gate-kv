@@ -1,0 +1,29 @@
+# Session 34: rule C (R-KV-Q control), Llama-8B, test 0-249, K = 4. rkvq_b1984 = R-KV b1984 with V2-Q's simulated 4-bit cache, no gate.
+# Other arms' merged files and scoring copied from grid_k4_score_s31. Scored on box ~/score_s34_20261207.
+# The extrapolated curve line at the end is meaningless (two nearly equal-cost points); the cost table above it is the point.
+
+######## C. R-KV-Q (Llama-8B), n=250
+arm                   n   k   ref%   arm%   diff  arm+  arm-      p | 95% CI  cap ref/arm
+math_v2q_b1984_8b   250   4   78.8   78.9   +0.1    12    10    [-1.1, +1.4]  14.5/10
+math_rkv_b2048_8b   250   4   78.8   79.0   +0.2    38    41    [-2.2, +2.6]  14.5/14
+math_gate_b512_8b   250   4   78.8   76.6   -2.2    43    62    [-5.1, +0.6]  14.5/19.25
+math_fullkv_8b      250   4   78.8   80.4   +1.6    45    39    [-0.9, +4.0]  14.5/8.5
+math_rkv_b512_8b    250   4   78.8   73.7   -5.1    33    67    [-8.2, -2.1]  14.5/30.5
+arm                   n   k   ref%   arm%   diff  arm+  arm-      p | 95% CI  cap ref/arm
+math_rkvq_b1984_8b  250   4   79.0   78.8   -0.2    41    38    [-2.6, +2.2]    14/14.5
+v2q_b1984 vs rkvq_b1984: n=250, fired 78, unfired 172; unfired rows byte-identical: 688/688
+  gate_first (generated tokens at firing): median 2240, min 1024, max 13376
+  v2q_b1984    fired  66.3 (n=78)   unfired  84.6 (n=172)
+  rkvq_b1984   fired  66.0 (n=78)   unfired  84.6 (n=172)
+  rkv_b2048    fired  65.7 (n=78)   unfired  85.0 (n=172)
+  gate_b512    fired  61.2 (n=78)   unfired  83.6 (n=172)
+  fullkv       fired  69.9 (n=78)   unfired  85.2 (n=172)
+
+our_results/grid_k4_score_s34  suffix 8b: 250 problems common to all arms x K = 4
+
+arm               budget    acc   cap%  tokens/sample  slot-steps/sample  peak slots    fired
+rkvq_b1984          1984   78.8    5.8           3125            5.074 M        2112        -
+rkv_b2048           2048   79.0    5.6           3092            5.134 M        2176        -
+v2q_b1984     1984->3968   78.9    4.0           3002            7.212 M        4096   78/250
+
+Gated arm minus R-KV interpolated at its slot-steps/sample (w = position between the two curve points it falls

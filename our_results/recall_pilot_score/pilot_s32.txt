@@ -1,0 +1,48 @@
+# Session 32 (2026-12-03): RecallKV pilot (R = 128, block 16, b512, store on GPU), Llama-8B, validation split 250-349, K = 4.
+# Smoke: recall_smoke/check.log all PASS. Pilot chunks rcl128_p_{250,300} pulled (md5 OK), merged index 0-99 (unique_ids match ref), scored on box ~/score_s32_20261203.
+# Ref: v1_pilot/math_rkv_b512_p (scored copy from v1_pilot_score). Rule (study section 10): go to the test only if >= +2.0 vs ref AND caps not higher.
+
+arm                   n   k   ref%   arm%   diff  arm+  arm-      p | 95% CI  cap ref/arm
+math_rcl128_p_8b    100   4   73.8   75.2   +1.5    11     8    [-1.2, +4.5]  11.5/10
+
+
+=== math_rcl128_p_8b vs math_rkv_b512_p_8b: 100 problems, k = 4 / 4
+accuracy  ref 73.8  arm 75.2
+cap rate  ref 11.5%  arm 10.0%
+decomposition of arm - ref (points, 95% CI over problems):
+  total                         +1.5 [ -1.2,  +4.5]
+  cap (more runs to the cap)    +0.6 [ -0.3,  +1.6]
+  finished (worse when done)    +1.2 [ -1.4,  +3.9]
+  capped-but-correct            -0.2 [ -0.8,  +0.0]
+  sensitivity, cap valued at the arm's own finished accuracy: cap   +0.7 [ -0.2,  +1.8]  finished   +1.1 [ -1.4,  +3.8]
+strata by the reference's solve rate on the problem:
+  ref always right  n= 51  ref 100.0  arm  97.1  diff  -2.9  of which cap  -0.5  cap rate ref/arm  0.0/ 0.5%
+  ref sometimes     n= 37  ref  61.5  arm  69.6  diff  +8.1  of which cap  +2.3  cap rate ref/arm  8.1/ 5.4%
+  ref never right   n= 12  ref   0.0  arm   0.0  diff  +0.0  of which cap  +0.0  cap rate ref/arm 70.8/64.6%
+ref: 105 wrong samples, 45 of them capped (43%); capped tail zlib ratio median 0.337 (2/46 < 0.1), finished median 0.374
+arm: 99 wrong samples, 40 of them capped (40%); capped tail zlib ratio median 0.348 (1/40 < 0.1), finished median 0.374
+finished-sample length, arm / ref, on 94 problems where both finish: pooled 0.98x, median per problem 1.00x
+
+## cost (raw rows)
+math_rkv_b512_p_8b.jsonl tokens/sample 3671  gen s/problem 181  peak GB 16.52
+math_rcl128_p_8b.jsonl tokens/sample 3468  gen s/problem 216  peak GB 24.08
+
+## recall stats (dup_rcl128_p_*.json)
+{
+ "compressions": 49888,
+ "recalled": 204341248,
+ "recalled_age": 779109574285,
+ "store_max": 15873,
+ "resets": 1408,
+ "method": "recallkv",
+ "mean_recalled_age": 3812.786610195314
+}
+{
+ "compressions": 57152,
+ "recalled": 234094592,
+ "recalled_age": 844906737149,
+ "store_max": 15873,
+ "resets": 1536,
+ "method": "recallkv",
+ "mean_recalled_age": 3609.2535497317253
+}

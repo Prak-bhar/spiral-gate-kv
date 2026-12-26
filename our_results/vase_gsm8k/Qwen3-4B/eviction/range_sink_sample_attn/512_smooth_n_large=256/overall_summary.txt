@@ -1,0 +1,8 @@
+Total_run: 4
+# Examples: 500
+Average Acc: 84.85%
+No ans count: 68
+Average generate length: 2118
+Max generate length: 4051
+Average time (min): 259.2
+Average token per sec: 68
